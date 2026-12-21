@@ -202,7 +202,7 @@
 "download.toast.already_downloading" = "正在下载中：%@";
 
 "downloads.nav_title" = "下载与安装";
-"downloads.ota.section" = "本机回环 OTA 安装会话 (ipatool.localhost)";
+"downloads.ota.section" = "本机回环 OTA 安装会话";
 "downloads.active.section" = "下载队列 (%@)";
 "downloads.active.cancel_accessibility" = "取消下载";
 "downloads.active.pause_accessibility" = "暂停下载";
@@ -220,11 +220,14 @@
 "downloads.row.non_ios_hint_ipa" = "%@ .ipa 应用包 — 请通过 AirDrop 或导出到 %@ 设备安装。";
 
 "downloads.ota.default_title" = "本机 OTA 服务";
-"downloads.ota.starting_server" = "正在启动本机 HTTPS OTA 服务 (ipatool.localhost)…";
-"downloads.ota.awaiting_ca_trust" = "首次安装需信任本机自签 OTA 根证书。";
+"downloads.ota.starting_server" = "正在启动本机回环 OTA 服务…";
+"downloads.ota.route_zero_ca" = "免证书 · %@";
+"downloads.ota.route_offline_ca" = "本地证书 · %@";
+"downloads.ota.awaiting_ca_trust" = "离线安装需先信任一次本机自签 OTA 根证书。";
 "downloads.ota.open_ca_guide_button" = "打开 CA 证书信任向导";
 "downloads.ota.prompting_install" = "已唤起系统安装弹窗（保活任务运行中），请在系统提示中点击「安装」。";
 "downloads.ota.retrigger_button" = "重新唤起安装弹窗";
+"downloads.ota.switch_local_ca_button" = "改用本地证书";
 "downloads.ota.ca_guide_short_button" = "CA 证书设置向导";
 "downloads.ota.transferring" = "系统 installd 正在拉取 IPA…";
 "downloads.ota.completed" = "IPA 回环传输已完成！iOS 正在主屏幕完成应用安装，服务将自动优雅关闭。";
@@ -234,16 +237,29 @@
 "ota.error.trollstore_url_failed" = "构造 TrollStore URL 失败";
 "ota.error.trollstore_open_failed" = "无法打开 TrollStore，请确认已安装后重试。";
 "ota.error.invalid_itms_url" = "无效的 itms-services 地址";
+"ota.error.offline_mdns_unavailable" = "无法在 iOS 15–16 离线模式下注册本机 .local 域名。请在系统「设置」中允许 ipatool 访问本地网络，或联网使用免证书模式。";
 "ota.error.unsupported_platform" = "本机直装仅支持 iPhone 与 iPad 的 .ipa 应用包；macOS、tvOS 与 visionOS 应用包请使用「导出 / 分享」。";
+
+/* OTA Install Settings */
+"account.ota.section" = "本机 OTA 安装";
+"account.ota.mode_label" = "安装模式";
+"account.ota.mode.automatic" = "自动（免证书优先）";
+"account.ota.mode.offline_ca" = "纯本地离线（本地 CA）";
+"account.ota.reflector_label" = "清单服务地址（留空使用默认）";
+"account.ota.reflector_saved" = "当前使用：%@";
+"account.ota.custom_url_invalid" = "请输入合法的 https:// 根地址（不要带查询参数）。";
+"account.ota.footer_automatic" = "联网时仅将应用元数据（Bundle ID、版本、名称）及本机端口/token 编码发往无状态清单服务（%@），以返回指向本机 127.0.0.1 的安装清单（IPA 文件与 Apple ID 凭证均不离开本机）；断网时自动回退到本地根证书离线安装。";
+"account.ota.footer_offline_ca" = "纯本地离线模式不会请求任何外部清单服务，完全通过本机自签根证书离线安装。";
 
 /* CA Trust Guide Sheet */
 "ca_guide.nav_title" = "CA 证书配置";
 "ca_guide.later_button" = "稍后";
-"ca_guide.header_title" = "一次性本机 OTA 证书信任引导";
-"ca_guide.header_subtitle" = "iOS 规定 itms-services:// 本地回环安装必须通过受信任的 HTTPS 连接。ipatool 已在您的设备本地生成专属自签名根证书（私钥仅保存在本机沙盒，永不上传），只需完成以下一次性设置即可永久免电脑直装：";
+"ca_guide.header_title" = "一次性离线 OTA 证书信任引导";
+"ca_guide.header_subtitle" = "仅在纯离线安装（或免证书清单服务不可达）时需要。ipatool 已在您的设备本地生成专属自签名根证书（私钥仅保存在本机沙盒，永不上传），完成以下一次性设置即可永久离线直装：";
 "ca_guide.fingerprint_label" = "本机根证书 SHA-256 指纹（用于核对）";
 "ca_guide.step1.title" = "下载本机 CA 描述文件";
 "ca_guide.step1.detail" = "点击下方按钮在 Safari 打开 %@，在系统弹窗中点击「允许」下载描述文件。";
+"ca_guide.step1.local_url_fallback" = "本机 CA 描述文件";
 "ca_guide.step1.button" = "在 Safari 下载本机 CA 证书";
 "ca_guide.step2.title" = "在「设置」中安装描述文件";
 "ca_guide.step2.detail" = "打开系统「设置」App → 点击顶部的「已下载描述文件」(或 通用 → VPN 与设备管理) → 选择 ipatool Local OTA Root CA 并点击右上角「安装」。";

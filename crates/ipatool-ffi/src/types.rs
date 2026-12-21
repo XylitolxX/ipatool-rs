@@ -1,10 +1,13 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use ipatool_core::api::purchases::PurchasedApp;
 use ipatool_core::model::app::App;
 use ipatool_core::model::storefront::country_code_from_store_front;
 use ipatool_core::model::{AccountSummary, PackageFormat, Platform};
-use ipatool_core::ota::{OtaEvent, OtaServer, OtaSessionInfo};
+use ipatool_core::ota::{
+    OtaEvent, OtaServer, OtaSessionInfo, build_itms_services_url, build_reflector_itms_url,
+    reflector_ping_url,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -366,20 +369,24 @@ impl FfiDownloadedIpa {
     }
 }
 
-/// Session endpoints and metadata for a running loopback `OtaServer` (`ipatool.localhost`).
+/// Session endpoints and metadata for a running loopback `OtaServer`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiOtaSessionInfo {
+    /// Active loopback TLS host (`ipatool-ota.local`, `ipatool.localhost`, or `localhost`).
+    pub host: String,
     pub port: u16,
     pub token: String,
     pub manifest_url: String,
+    /// Offline / local-CA `itms-services://` URL pointing to `manifest_url`.
     pub itms_url: String,
+    /// Plain HTTP `127.0.0.1` `.mobileconfig` profile URL for Safari CA installation (no DNS).
     pub ca_url: String,
     pub ipa_url: String,
-    /// Plain HTTP loopback IPA URL (`http://127.0.0.1:{port}/{token}/app.ipa`) for
-    /// CA-free installation via TrollStore (`apple-magnifier://install?url=...`).
+    /// Plain HTTP loopback IPA URL (`http://127.0.0.1:{port}/{token}/app.ipa`) used both by
+    /// TrollStore (`apple-magnifier://install?url=...`) and iOS `appstored` `software-package`.
     pub http_ipa_url: String,
-    /// HTTPS probe endpoint (`https://ipatool.localhost:{port}/{token}/ping`) used by iOS
-    /// `URLSession` to verify system Root CA trust before launching `itms-services://`.
+    /// HTTPS probe endpoint (`https://{host}:{port}/{token}/ping`) used by iOS
+    /// `URLSession` to verify system Root CA trust before launching offline `itms-services://`.
     pub ping_url: String,
     pub landing_url: String,
     pub ca_fingerprint: String,
@@ -399,11 +406,12 @@ impl From<&OtaSessionInfo> for FfiOtaSessionInfo {
         let ping_url = format!("https://{authority}/{}/ping", info.token);
         let http_ipa_url = format!("http://127.0.0.1:{}/{}/app.ipa", info.port, info.token);
         Self {
+            host: info.host.clone(),
             port: info.port,
             token: info.token.clone(),
             manifest_url: info.manifest_url.clone(),
             itms_url: info.itms_url.clone(),
-            ca_url: info.ca_cert_url.clone(),
+            ca_url: info.ca_profile_url.clone(),
             ipa_url: info.ipa_url.clone(),
             http_ipa_url,
             ping_url,
@@ -475,7 +483,7 @@ struct OtaHandleSlot {
 /// Handle controlling one registered IPA route on the shared loopback `OtaServer`.
 #[derive(uniffi::Object)]
 pub struct FfiOtaServerHandle {
-    info: FfiOtaSessionInfo,
+    info: RwLock<FfiOtaSessionInfo>,
     slot: Mutex<Option<OtaHandleSlot>>,
 }
 
@@ -494,7 +502,7 @@ impl FfiOtaServerHandle {
                 route_id,
                 shared_server,
             })),
-            info: ffi_info,
+            info: RwLock::new(ffi_info),
         })
     }
 }
@@ -502,7 +510,86 @@ impl FfiOtaServerHandle {
 #[uniffi::export(async_runtime = "tokio")]
 impl FfiOtaServerHandle {
     pub fn info(&self) -> FfiOtaSessionInfo {
-        self.info.clone()
+        self.info.read().unwrap().clone()
+    }
+
+    /// Builds a zero-CA `itms-services://` URL using a stateless HTTPS manifest reflector
+    /// base URL (e.g. `https://ota.claudx.top` or a self-hosted Worker) for this active OTA route.
+    pub fn remote_itms_url_for(
+        &self,
+        reflector_base_url: String,
+    ) -> Result<String, crate::FfiError> {
+        let info = self.info.read().unwrap();
+        build_reflector_itms_url(
+            &reflector_base_url,
+            None,
+            info.port,
+            &info.token,
+            &info.bundle_id,
+            &info.bundle_version,
+            &info.display_name,
+        )
+        .map_err(crate::FfiError::from)
+    }
+
+    /// Returns the `{reflector_base_url}/v1/ping` health-check URL for a reflector base URL.
+    pub fn reflector_ping_url_for(
+        &self,
+        reflector_base_url: String,
+    ) -> Result<String, crate::FfiError> {
+        reflector_ping_url(&reflector_base_url).map_err(crate::FfiError::from)
+    }
+
+    /// Ensures this loopback route has an `appstored`-compatible hostname for Tier-2 offline
+    /// local-CA installation (`ipatool.localhost` on iOS 17+, or lazily-registered
+    /// `ipatool-ota.local` on iOS 15–16). Returns the updated session info (and persists it on
+    /// this handle), or an error if local mDNS activation failed on a `localhost`-only system.
+    pub async fn activate_offline_mdns(&self) -> Result<FfiOtaSessionInfo, crate::FfiError> {
+        let base_info = self.info.read().unwrap().clone();
+        if base_info.host != "localhost" {
+            return Ok(base_info);
+        }
+
+        let server = {
+            let guard = self.slot.lock().await;
+            guard.as_ref().map(|slot| Arc::clone(&slot.server))
+        };
+        let Some(server) = server else {
+            return Err(crate::FfiError::Internal {
+                message: "Local OTA server is no longer running".into(),
+            });
+        };
+        let mdns_host = crate::run_on_tokio(async move {
+            let resolved = tokio::task::spawn_blocking(move || server.ensure_local_mdns())
+                .await
+                .ok()
+                .flatten();
+            Ok(resolved)
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let Some(host) = mdns_host else {
+            return Err(crate::FfiError::Internal {
+                message: "Offline local-only mDNS hostname could not be registered".into(),
+            });
+        };
+        let authority = format!("{host}:{}", base_info.port);
+        let manifest_url = format!("https://{authority}/{}/manifest.plist", base_info.token);
+        let itms_url = build_itms_services_url(&manifest_url);
+        let ipa_url = format!("https://{authority}/{}/app.ipa", base_info.token);
+        let ping_url = format!("https://{authority}/{}/ping", base_info.token);
+        let upgraded = FfiOtaSessionInfo {
+            host,
+            manifest_url,
+            itms_url,
+            ipa_url,
+            ping_url,
+            ..base_info
+        };
+        *self.info.write().unwrap() = upgraded.clone();
+        Ok(upgraded)
     }
 
     /// Unregisters this IPA route immediately without interrupting other concurrent OTA sessions;

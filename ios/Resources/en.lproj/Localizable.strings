@@ -202,7 +202,7 @@
 "download.toast.already_downloading" = "Already downloading \"%@\"";
 
 "downloads.nav_title" = "Downloads & Install";
-"downloads.ota.section" = "Local Loopback OTA Session (ipatool.localhost)";
+"downloads.ota.section" = "Local Loopback OTA Session";
 "downloads.active.section" = "Downloads Queue (%@)";
 "downloads.active.cancel_accessibility" = "Cancel Download";
 "downloads.active.pause_accessibility" = "Pause Download";
@@ -220,11 +220,14 @@
 "downloads.row.non_ios_hint_ipa" = "%@ .ipa package — AirDrop or export to install on %@.";
 
 "downloads.ota.default_title" = "Local OTA Server";
-"downloads.ota.starting_server" = "Starting local HTTPS OTA server (ipatool.localhost)…";
-"downloads.ota.awaiting_ca_trust" = "First-time install requires trusting the local self-signed OTA Root CA.";
+"downloads.ota.starting_server" = "Starting local loopback OTA server…";
+"downloads.ota.route_zero_ca" = "Zero-CA · %@";
+"downloads.ota.route_offline_ca" = "Local CA · %@";
+"downloads.ota.awaiting_ca_trust" = "Offline install requires trusting the on-device self-signed OTA Root CA once.";
 "downloads.ota.open_ca_guide_button" = "Open CA Certificate Setup Guide";
 "downloads.ota.prompting_install" = "System install prompt triggered (background keep-alive active). Tap \"Install\" in the iOS dialog.";
 "downloads.ota.retrigger_button" = "Re-open Install Prompt";
+"downloads.ota.switch_local_ca_button" = "Use Local CA";
 "downloads.ota.ca_guide_short_button" = "CA Setup Guide";
 "downloads.ota.transferring" = "iOS installd is pulling IPA…";
 "downloads.ota.completed" = "Loopback IPA transfer complete! iOS is finishing installation on your Home Screen; server will shut down automatically.";
@@ -234,16 +237,29 @@
 "ota.error.trollstore_url_failed" = "Failed to construct TrollStore install URL.";
 "ota.error.trollstore_open_failed" = "Could not open TrollStore. Make sure it is installed, then try again.";
 "ota.error.invalid_itms_url" = "Invalid itms-services install URL.";
+"ota.error.offline_mdns_unavailable" = "Could not activate the offline .local hostname on iOS 15–16. Allow Local Network access for ipatool in iOS Settings, or connect to the Internet to use Zero-CA mode.";
 "ota.error.unsupported_platform" = "Local iPhone installation only supports iPhone and iPad .ipa packages. Use Export / Share for macOS, tvOS, or visionOS packages.";
+
+/* OTA Install Settings */
+"account.ota.section" = "On-Device OTA Install";
+"account.ota.mode_label" = "Install Mode";
+"account.ota.mode.automatic" = "Automatic (Zero-CA Preferred)";
+"account.ota.mode.offline_ca" = "Offline Only (Local CA)";
+"account.ota.reflector_label" = "Manifest Server (leave blank for default)";
+"account.ota.reflector_saved" = "Using %@";
+"account.ota.custom_url_invalid" = "Please enter a valid https:// base URL without query parameters.";
+"account.ota.footer_automatic" = "Online installs encode only app metadata (bundle ID, version, title) and local port/token into a request to %@ to return a manifest pointing strictly to 127.0.0.1 (IPA files and Apple IDs never leave your device). Automatically falls back to the local Root CA when offline.";
+"account.ota.footer_offline_ca" = "Pure offline mode never contacts any external manifest server and installs using your device-local Root CA certificate.";
 
 /* CA Trust Guide Sheet */
 "ca_guide.nav_title" = "CA Certificate Setup";
 "ca_guide.later_button" = "Later";
-"ca_guide.header_title" = "One-Time Local OTA Certificate Setup";
-"ca_guide.header_subtitle" = "iOS requires a trusted HTTPS connection for itms-services:// local loopback installation. ipatool has generated a dedicated self-signed Root CA locally on your device (its private key never leaves your app sandbox). Complete these three steps once for permanent PC-free installation:";
+"ca_guide.header_title" = "One-Time Offline OTA Certificate Setup";
+"ca_guide.header_subtitle" = "Needed only for pure offline installation (or when the Zero-CA manifest service is unreachable). ipatool has generated a dedicated self-signed Root CA locally on your device (its private key never leaves your app sandbox). Complete these three steps once:";
 "ca_guide.fingerprint_label" = "Local Root CA SHA-256 Fingerprint (for verification)";
 "ca_guide.step1.title" = "Download Local CA Profile";
 "ca_guide.step1.detail" = "Tap the button below to open %@ in Safari, then tap \"Allow\" when iOS asks to download the configuration profile.";
+"ca_guide.step1.local_url_fallback" = "the local CA profile";
 "ca_guide.step1.button" = "Download Local CA Certificate in Safari";
 "ca_guide.step2.title" = "Install Profile in Settings";
 "ca_guide.step2.detail" = "Open the iOS Settings app → tap \"Profile Downloaded\" near the top (or General → VPN & Device Management) → select \"ipatool Local OTA Root CA\" and tap \"Install\".";

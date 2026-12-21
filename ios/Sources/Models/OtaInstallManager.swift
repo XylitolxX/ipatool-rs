@@ -15,6 +15,19 @@ private final class OtaEventBridge: FfiOtaEventCallback {
     }
 }
 
+enum OtaInstallMode: String, CaseIterable, Identifiable {
+    case automatic
+    case offlineLocalCa
+
+    var id: String { rawValue }
+}
+
+enum OtaInstallTransport: Equatable {
+    case zeroCaRemote(host: String)
+    case offlineLocalCa(host: String)
+    case trollStore
+}
+
 enum OtaInstallPhase: Equatable {
     case idle
     case startingServer
@@ -42,11 +55,13 @@ final class OtaSessionState: ObservableObject, Identifiable {
     let id: String
     @Published fileprivate(set) var activeSession: FfiOtaSessionInfo?
     @Published fileprivate(set) var phase: OtaInstallPhase = .idle
+    @Published fileprivate(set) var activeTransport: OtaInstallTransport?
 
     fileprivate var ipaPath: String?
     fileprivate var fallbackDisplayName: String?
     fileprivate var fallbackVersion: String?
     fileprivate var serverHandle: FfiOtaServerHandle?
+    fileprivate var selectedItmsUrl: String?
     fileprivate var autoShutdownTask: Task<Void, Never>?
     fileprivate var generation: UInt64 = 0
     fileprivate var lastProgressPublishUptime: TimeInterval = 0
@@ -80,11 +95,15 @@ final class OtaSessionState: ObservableObject, Identifiable {
 
 @MainActor
 final class OtaInstallManager: ObservableObject {
+    static let defaultReflectorBaseUrl = defaultOtaReflectorUrl()
+
     private static let progressPublishInterval: TimeInterval = 0.2
     /// Minimum spacing between consecutive `itms-services://` launches so iOS `appstored`
     /// does not drop the second prompt with `ASDErrorDomain Code=603` ("within 2 seconds").
     private static let minItmsPromptInterval: TimeInterval = 2.2
     private static let manualTrollStoreSchemeDefaultsKey = "ipatool.trollstore.url_scheme_enabled"
+    private static let otaInstallModeDefaultsKey = "ipatool.ota.install_mode"
+    private static let customReflectorUrlDefaultsKey = "ipatool.ota.custom_reflector_url"
     private static let legacyPendingOtaSessionDefaultsKey = "ipatool.ota.pending_session"
     private static let pendingOtaSessionsDefaultsKey = "ipatool.ota.pending_sessions"
     private static let pendingOtaSessionTtlSeconds: Int64 = 30 * 60
@@ -94,14 +113,25 @@ final class OtaInstallManager: ObservableObject {
         let ipaFilename: String
         let port: UInt16
         let startedAtUnix: Int64
+        let usedLocalMdns: Bool?
+        let transportKind: String?
+        let transportHost: String?
     }
 
     /// Active & recently completed OTA install sessions served concurrently on the shared
-    /// `ipatool.localhost:8443` loopback server (ordered newest-first).
+    /// loopback server (ordered newest-first).
     @Published private(set) var sessions: [OtaSessionState] = []
 
     /// Isolated session snapshot observed by `CaTrustGuideSheet` in `RootTabView`.
     let caGuideSessionState = OtaSessionState(id: "__ca_guide__")
+
+    @Published private(set) var installMode: OtaInstallMode = {
+        let raw = UserDefaults.standard.string(forKey: OtaInstallManager.otaInstallModeDefaultsKey)
+        return raw.flatMap(OtaInstallMode.init(rawValue:)) ?? .automatic
+    }()
+    @Published private(set) var customReflectorUrl: String = UserDefaults.standard.string(
+        forKey: OtaInstallManager.customReflectorUrlDefaultsKey
+    ) ?? ""
 
     @Published private(set) var isTrollStoreAvailable: Bool = false
     @Published private(set) var isTrollStoreAutoDetected: Bool = false
@@ -111,6 +141,49 @@ final class OtaInstallManager: ObservableObject {
     )
     @Published var showCaGuideSheet: Bool = false
     @Published private(set) var isCheckingTrust: Bool = false
+
+    var effectiveReflectorBaseUrl: String {
+        let trimmed = customReflectorUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Self.defaultReflectorBaseUrl : trimmed
+    }
+
+    func setInstallMode(_ mode: OtaInstallMode) {
+        guard installMode != mode else { return }
+        installMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.otaInstallModeDefaultsKey)
+        invalidateCachedItmsUrls()
+    }
+
+    /// Updates the custom stateless HTTPS manifest reflector base URL. Passing an empty string
+    /// resets to the built-in default reflector. Returns a localized error string if invalid.
+    @discardableResult
+    func setCustomReflectorUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            customReflectorUrl = ""
+            UserDefaults.standard.removeObject(forKey: Self.customReflectorUrlDefaultsKey)
+            invalidateCachedItmsUrls()
+            return nil
+        }
+
+        let normalized: String
+        do {
+            normalized = try normalizeOtaReflectorUrl(rawUrl: trimmed)
+        } catch {
+            return L10n.tr("account.ota.custom_url_invalid")
+        }
+
+        customReflectorUrl = normalized
+        UserDefaults.standard.set(normalized, forKey: Self.customReflectorUrlDefaultsKey)
+        invalidateCachedItmsUrls()
+        return nil
+    }
+
+    private func invalidateCachedItmsUrls() {
+        for session in sessions where !session.isTrollStore && session.phase == .promptingSystemInstall {
+            session.selectedItmsUrl = nil
+        }
+    }
 
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private var isRestoringSessions: Bool = false
@@ -123,6 +196,7 @@ final class OtaInstallManager: ObservableObject {
     init() {
         refreshCapabilities()
     }
+
 
     var hasActiveSession: Bool {
         !sessions.isEmpty
@@ -196,11 +270,20 @@ final class OtaInstallManager: ObservableObject {
         }
     }
 
-    /// Registers `ipa` on the shared `ipatool.localhost` loopback OTA server (without interrupting
-    /// any other concurrent installs), verifies system Root CA trust, and paces `itms-services://`
-    /// launches cleanly so multiple rapid taps never collide or block on prior transfers.
+    /// Registers `ipa` on the shared loopback OTA server (without interrupting any other
+    /// concurrent installs), selects Tier-1 Zero-CA manifest reflection when online (or Tier-2
+    /// offline LocalOnly mDNS + local Root CA), and paces `itms-services://` launches cleanly.
     func startLoopbackOtaInstall(ipa: FfiDownloadedIpa, core: IpatoolCore?) {
         let sessionId = Self.sessionId(for: ipa)
+        // Determine route reusability BEFORE `upsertSession` updates `ipaPath` / `isTrollStore`,
+        // so switching versions of the same bundle ID never reuses a previous IPA's live route.
+        let existingBeforeUpdate = sessions.first(where: { $0.id == sessionId })
+        let canReuseRoute = existingBeforeUpdate != nil
+            && !existingBeforeUpdate!.isTrollStore
+            && existingBeforeUpdate!.ipaPath == ipa.filePath
+            && existingBeforeUpdate!.serverHandle != nil
+            && existingBeforeUpdate!.activeSession != nil
+
         let session = upsertSession(
             id: sessionId,
             ipaPath: ipa.filePath,
@@ -221,9 +304,8 @@ final class OtaInstallManager: ObservableObject {
 
         // If this exact IPA is already registered and live on the shared server, keep its route
         // untouched so an in-flight `appstored` transfer/retry is never interrupted.
-        if !session.isTrollStore,
-           session.ipaPath == ipa.filePath,
-           session.serverHandle != nil,
+        if canReuseRoute,
+           let existingHandle = session.serverHandle,
            let existingInfo = session.activeSession
         {
             if case .transferring = session.phase {
@@ -234,22 +316,19 @@ final class OtaInstallManager: ObservableObject {
             session.autoShutdownTask = nil
             let gen = session.generation
             Task {
-                let trusted = await checkHttpsCaTrusted(pingUrl: existingInfo.pingUrl)
-                guard gen == session.generation, sessions.contains(where: { $0.id == session.id }) else {
-                    return
-                }
-                if trusted {
-                    if showCaGuideSheet {
-                        showCaGuideSheet = false
-                    }
-                    enqueueItmsPrompt(for: session, info: existingInfo)
-                } else {
-                    session.phase = .awaitingCaTrust
-                    presentCaGuide(for: session)
-                }
+                await resolveTransportAndPrompt(
+                    for: session,
+                    handle: existingHandle,
+                    info: existingInfo,
+                    generation: gen
+                )
             }
             return
         }
+
+        session.activeSession = nil
+        session.activeTransport = nil
+        session.selectedItmsUrl = nil
 
         let preferredPort = persistedPreferredPort(forIpaPath: ipa.filePath)
         Task {
@@ -259,22 +338,16 @@ final class OtaInstallManager: ObservableObject {
                 core: core,
                 preferredPort: preferredPort
             ),
+                  let handle = session.serverHandle,
                   let info = session.activeSession
             else { return }
 
-            let trusted = await checkHttpsCaTrusted(pingUrl: info.pingUrl)
-            guard gen == session.generation, sessions.contains(where: { $0.id == session.id }) else {
-                return
-            }
-            if trusted {
-                if showCaGuideSheet {
-                    showCaGuideSheet = false
-                }
-                enqueueItmsPrompt(for: session, info: info)
-            } else {
-                session.phase = .awaitingCaTrust
-                presentCaGuide(for: session)
-            }
+            await resolveTransportAndPrompt(
+                for: session,
+                handle: handle,
+                info: info,
+                generation: gen
+            )
         }
     }
 
@@ -349,15 +422,46 @@ final class OtaInstallManager: ObservableObject {
                 version: nil,
                 isTrollStore: false
             )
-            if await prepareRoute(
+            if let gen = await prepareRoute(
                 for: session,
                 ipaPath: ipaUrl.path,
                 core: core,
                 preferredPort: entry.port
-            ) != nil,
-               session.activeSession != nil
+            ),
+               let handle = session.serverHandle,
+               var info = session.activeSession
             {
-                if session.phase == .startingServer {
+                if entry.usedLocalMdns == true {
+                    if let upgraded = try? await handle.activateOfflineMdns() {
+                        guard gen == session.generation,
+                              sessions.contains(where: { $0.id == session.id })
+                        else { continue }
+                        info = upgraded
+                        session.activeSession = upgraded
+                    }
+                }
+
+                switch entry.transportKind {
+                case "zeroCa":
+                    let host = entry.transportHost
+                        ?? URL(string: effectiveReflectorBaseUrl)?.host
+                        ?? ""
+                    session.activeTransport = .zeroCaRemote(host: host)
+                case "offlineCa":
+                    session.activeTransport = .offlineLocalCa(host: info.host)
+                default:
+                    session.activeTransport = nil
+                }
+                session.selectedItmsUrl = nil
+
+                if info.port != entry.port {
+                    await resolveTransportAndPrompt(
+                        for: session,
+                        handle: handle,
+                        info: info,
+                        generation: gen
+                    )
+                } else if session.phase == .startingServer {
                     session.phase = .promptingSystemInstall
                 }
             } else {
@@ -369,6 +473,14 @@ final class OtaInstallManager: ObservableObject {
 
     func openCaGuide(for sessionId: String? = nil) {
         if let sessionId, let target = sessions.first(where: { $0.id == sessionId }) {
+            if !target.isTrollStore {
+                switch target.phase {
+                case .promptingSystemInstall, .failed:
+                    target.phase = .awaitingCaTrust
+                default:
+                    break
+                }
+            }
             presentCaGuide(for: target)
         } else if let target = sessions.first(where: { $0.activeSession != nil }) {
             presentCaGuide(for: target)
@@ -377,7 +489,27 @@ final class OtaInstallManager: ObservableObject {
         }
     }
 
-    /// Opens `http://ipatool.localhost:{port}/{token}/ca.cer` in Safari to trigger iOS Profile Download.
+    /// Switches an active Zero-CA session to Tier-2 offline Local CA installation.
+    func switchToOfflineLocalCa(for sessionId: String) {
+        guard let session = sessions.first(where: { $0.id == sessionId }),
+              let handle = session.serverHandle,
+              let info = session.activeSession
+        else { return }
+        session.selectedItmsUrl = nil
+        let gen = session.generation
+        Task {
+            await resolveTransportAndPrompt(
+                for: session,
+                handle: handle,
+                info: info,
+                generation: gen,
+                forceOfflineLocalCa: true
+            )
+        }
+    }
+
+    /// Opens `http://127.0.0.1:{port}/{token}/ca.mobileconfig` in Safari to trigger iOS Profile
+    /// Download (literal `127.0.0.1` works across iOS 15–27+ without DNS).
     func downloadCaProfileInSafari() {
         let raw = caGuideSessionState.activeSession?.caUrl
             ?? sessions.compactMap { $0.activeSession?.caUrl }.first
@@ -387,32 +519,78 @@ final class OtaInstallManager: ObservableObject {
     }
 
     /// Re-verifies `ping_url` when user taps "Verify & Install" or returns from iOS Settings,
-    /// then automatically triggers prompts for every session awaiting CA trust.
+    /// then automatically triggers offline local-CA prompts for every session awaiting CA trust.
     func verifyCaTrustAndProceed() async {
         guard !isCheckingTrust else { return }
         let probeSession = sessions.first(where: { $0.phase == .awaitingCaTrust && $0.activeSession != nil })
-            ?? sessions.first(where: { $0.activeSession != nil })
-        guard let probeInfo = probeSession?.activeSession ?? caGuideSessionState.activeSession else {
+        guard let initialProbeInfo = probeSession?.activeSession ?? caGuideSessionState.activeSession else {
             return
         }
 
         isCheckingTrust = true
         defer { isCheckingTrust = false }
 
-        let trusted = await checkHttpsCaTrusted(pingUrl: probeInfo.pingUrl)
+        var effectiveProbeInfo = initialProbeInfo
+        if let probeSession, let handle = probeSession.serverHandle {
+            let probeGen = probeSession.generation
+            do {
+                let upgraded = try await handle.activateOfflineMdns()
+                guard probeGen == probeSession.generation,
+                      sessions.contains(where: { $0.id == probeSession.id })
+                else { return }
+                effectiveProbeInfo = upgraded
+                probeSession.activeSession = upgraded
+                syncCaGuideState(from: probeSession)
+            } catch {
+                guard probeGen == probeSession.generation,
+                      sessions.contains(where: { $0.id == probeSession.id })
+                else { return }
+                if showCaGuideSheet {
+                    showCaGuideSheet = false
+                }
+                probeSession.phase = .failed(L10n.tr("ota.error.offline_mdns_unavailable"))
+                syncBackgroundKeepAlive()
+                return
+            }
+        }
+
+        let trusted = await probeOkEndpoint(
+            urlString: effectiveProbeInfo.pingUrl,
+            requestTimeout: 4,
+            resourceTimeout: 4
+        )
         guard trusted else { return }
 
         if showCaGuideSheet {
             showCaGuideSheet = false
         }
-        for session in sessions where session.phase == .awaitingCaTrust {
-            if let info = session.activeSession {
-                enqueueItmsPrompt(for: session, info: info)
+        let awaitingSnapshot = sessions.filter { $0.phase == .awaitingCaTrust }
+        for session in awaitingSnapshot {
+            guard let handle = session.serverHandle else { continue }
+            let gen = session.generation
+            let info: FfiOtaSessionInfo
+            do {
+                info = try await handle.activateOfflineMdns()
+            } catch {
+                guard gen == session.generation,
+                      sessions.contains(where: { $0.id == session.id }),
+                      session.phase == .awaitingCaTrust
+                else { continue }
+                session.phase = .failed(L10n.tr("ota.error.offline_mdns_unavailable"))
+                continue
             }
+            guard gen == session.generation,
+                  sessions.contains(where: { $0.id == session.id }),
+                  session.phase == .awaitingCaTrust
+            else { continue }
+            session.activeSession = info
+            session.activeTransport = .offlineLocalCa(host: info.host)
+            session.selectedItmsUrl = info.itmsUrl
+            enqueueItmsPrompt(for: session, itmsUrl: info.itmsUrl, token: info.token)
         }
     }
 
-    /// Re-checks CA trust when returning to the foreground during CA setup, or restores any
+    /// Re-checks CA trust when returning to the foreground during CA setup, and restores any
     /// suspended/interrupted OTA install sessions so `appstored` retries can reconnect.
     func handleAppDidBecomeActive(core: IpatoolCore? = nil) async {
         refreshCapabilities()
@@ -420,6 +598,10 @@ final class OtaInstallManager: ObservableObject {
         if let effectiveCore {
             lastCore = effectiveCore
         }
+
+        // Restore any persisted in-flight sessions first so `verifyCaTrustAndProceed()` ->
+        // `savePersistedOtaSessions()` never overwrites and erases concurrent persisted installs.
+        await restoreInterruptedSessionIfNeeded(core: effectiveCore)
 
         let awaitingSessions = sessions.filter { $0.phase == .awaitingCaTrust }
         if showCaGuideSheet || !awaitingSessions.isEmpty {
@@ -433,11 +615,6 @@ final class OtaInstallManager: ObservableObject {
                 }
             }
             await verifyCaTrustAndProceed()
-            return
-        }
-
-        if sessions.allSatisfy({ $0.serverHandle == nil }) {
-            await restoreInterruptedSessionIfNeeded(core: effectiveCore)
         }
     }
 
@@ -452,7 +629,28 @@ final class OtaInstallManager: ObservableObject {
                 await openTrollStoreInstall(for: session, info: info, generation: gen)
             }
         } else {
-            enqueueItmsPrompt(for: session, info: info, immediateIfIdle: true)
+            let needsReResolve: Bool
+            if session.selectedItmsUrl == nil {
+                needsReResolve = true
+            } else if installMode == .offlineLocalCa, case .zeroCaRemote = session.activeTransport {
+                needsReResolve = true
+            } else {
+                needsReResolve = false
+            }
+
+            if needsReResolve, let handle = session.serverHandle {
+                let gen = session.generation
+                Task {
+                    await resolveTransportAndPrompt(
+                        for: session,
+                        handle: handle,
+                        info: info,
+                        generation: gen
+                    )
+                }
+            } else if let targetUrl = session.selectedItmsUrl {
+                enqueueItmsPrompt(for: session, itmsUrl: targetUrl, token: info.token, immediateIfIdle: true)
+            }
         }
     }
 
@@ -466,6 +664,8 @@ final class OtaInstallManager: ObservableObject {
         let handle = session.serverHandle
         session.serverHandle = nil
         session.activeSession = nil
+        session.activeTransport = nil
+        session.selectedItmsUrl = nil
         session.phase = .idle
 
         removeSession(id: sessionId)
@@ -576,12 +776,32 @@ final class OtaInstallManager: ObservableObject {
             let filename = (ipaPath as NSString).lastPathComponent
             guard !filename.isEmpty else { continue }
             let startedAt = existingById[session.id]?.startedAtUnix ?? now
+            let transportKind: String?
+            let transportHost: String?
+            let usedLocalMdns: Bool
+            switch session.activeTransport {
+            case let .zeroCaRemote(host):
+                transportKind = "zeroCa"
+                transportHost = host
+                usedLocalMdns = false
+            case let .offlineLocalCa(host):
+                transportKind = "offlineCa"
+                transportHost = host
+                usedLocalMdns = host.hasSuffix(".local")
+            case .trollStore, .none:
+                transportKind = existingById[session.id]?.transportKind
+                transportHost = existingById[session.id]?.transportHost
+                usedLocalMdns = info.host.hasSuffix(".local")
+            }
             entries.append(
                 PersistedOtaSession(
                     id: session.id,
                     ipaFilename: filename,
                     port: info.port,
-                    startedAtUnix: startedAt
+                    startedAtUnix: startedAt,
+                    usedLocalMdns: usedLocalMdns,
+                    transportKind: transportKind,
+                    transportHost: transportHost
                 )
             )
         }
@@ -654,15 +874,86 @@ final class OtaInstallManager: ObservableObject {
         }
     }
 
+    /// Selects Tier-1 Zero-CA manifest reflection (when in `.automatic` mode and the stateless
+    /// HTTPS reflector is reachable) or falls back seamlessly to Tier-2 offline Local CA.
+    private func resolveTransportAndPrompt(
+        for session: OtaSessionState,
+        handle: FfiOtaServerHandle,
+        info: FfiOtaSessionInfo,
+        generation: UInt64,
+        forceOfflineLocalCa: Bool = false
+    ) async {
+        if !forceOfflineLocalCa && installMode == .automatic {
+            let base = effectiveReflectorBaseUrl
+            if let reflectorPing = try? handle.reflectorPingUrlFor(reflectorBaseUrl: base),
+               let remoteItms = try? handle.remoteItmsUrlFor(reflectorBaseUrl: base),
+               await probeOkEndpoint(urlString: reflectorPing, requestTimeout: 2.5, resourceTimeout: 3.0)
+            {
+                guard generation == session.generation,
+                      sessions.contains(where: { $0.id == session.id })
+                else { return }
+                let host = URL(string: reflectorPing)?.host ?? ""
+                session.activeTransport = .zeroCaRemote(host: host)
+                session.selectedItmsUrl = remoteItms
+                if showCaGuideSheet {
+                    showCaGuideSheet = false
+                }
+                enqueueItmsPrompt(for: session, itmsUrl: remoteItms, token: info.token)
+                return
+            }
+        }
+
+        // Tier-2 Offline / Local-CA path (`ipatool.localhost` on iOS 17+; lazy `ipatool-ota.local`
+        // only when `ipatool.localhost` is unavailable, e.g. iOS 15–16 pure offline).
+        let offlineInfo: FfiOtaSessionInfo
+        do {
+            offlineInfo = try await handle.activateOfflineMdns()
+        } catch {
+            guard generation == session.generation,
+                  sessions.contains(where: { $0.id == session.id })
+            else { return }
+            session.phase = .failed(L10n.tr("ota.error.offline_mdns_unavailable"))
+            syncBackgroundKeepAlive()
+            return
+        }
+        guard generation == session.generation,
+              sessions.contains(where: { $0.id == session.id })
+        else { return }
+        session.activeSession = offlineInfo
+
+        let trusted = await probeOkEndpoint(
+            urlString: offlineInfo.pingUrl,
+            requestTimeout: 4,
+            resourceTimeout: 4
+        )
+        guard generation == session.generation,
+              sessions.contains(where: { $0.id == session.id })
+        else { return }
+
+        session.activeTransport = .offlineLocalCa(host: offlineInfo.host)
+        session.selectedItmsUrl = offlineInfo.itmsUrl
+        if trusted {
+            if showCaGuideSheet {
+                showCaGuideSheet = false
+            }
+            enqueueItmsPrompt(for: session, itmsUrl: offlineInfo.itmsUrl, token: offlineInfo.token)
+        } else {
+            session.phase = .awaitingCaTrust
+            presentCaGuide(for: session)
+        }
+    }
+
     private func enqueueItmsPrompt(
         for session: OtaSessionState,
-        info: FfiOtaSessionInfo,
+        itmsUrl: String,
+        token: String,
         immediateIfIdle: Bool = false
     ) {
-        guard URL(string: info.itmsUrl) != nil else {
+        guard URL(string: itmsUrl) != nil else {
             session.phase = .failed(L10n.tr("ota.error.invalid_itms_url"))
             return
         }
+        session.selectedItmsUrl = itmsUrl
         beginKeepAliveBackgroundTask()
         session.phase = .promptingSystemInstall
         savePersistedOtaSessions()
@@ -685,7 +976,8 @@ final class OtaInstallManager: ObservableObject {
                 let nextId = self.pendingPromptSessionIds.removeFirst()
                 guard let session = self.sessions.first(where: { $0.id == nextId }),
                       let info = session.activeSession,
-                      let itmsUrl = URL(string: info.itmsUrl)
+                      let rawItms = session.selectedItmsUrl ?? Optional(info.itmsUrl),
+                      let itmsUrl = URL(string: rawItms)
                 else { continue }
 
                 // Skip if `appstored` already started transferring or completed this app.
@@ -731,6 +1023,7 @@ final class OtaInstallManager: ObservableObject {
             session.phase = .failed(L10n.tr("ota.error.trollstore_url_failed"))
             return
         }
+        session.activeTransport = .trollStore
         session.phase = .promptingSystemInstall
         let opened = await UIApplication.shared.open(url)
         guard generation == session.generation else { return }
@@ -739,14 +1032,19 @@ final class OtaInstallManager: ObservableObject {
         }
     }
 
-    /// Probes `https://ipatool.localhost:{port}/{token}/ping` using an ephemeral `URLSession` backed by
-    /// iOS's system `SecTrust` store — matching `itunesstored` / `installd`'s Root CA trust check.
-    private func checkHttpsCaTrusted(pingUrl: String) async -> Bool {
-        guard let url = URL(string: pingUrl) else { return false }
+    /// Probes an HTTP(S) health-check endpoint expecting `200` + `"ok"` using an ephemeral
+    /// `URLSession` backed by iOS's system `SecTrust` store (used for both reflector reachability
+    /// and local Root CA trust verification).
+    private func probeOkEndpoint(
+        urlString: String,
+        requestTimeout: TimeInterval,
+        resourceTimeout: TimeInterval
+    ) async -> Bool {
+        guard let url = URL(string: urlString) else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 4
-        config.timeoutIntervalForResource = 4
+        config.timeoutIntervalForRequest = requestTimeout
+        config.timeoutIntervalForResource = resourceTimeout
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 

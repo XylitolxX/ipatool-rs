@@ -8,7 +8,7 @@ use serde::Serialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use ipatool_core::ipa::info::IpaMetadata;
-use ipatool_core::ota::{OtaEvent, OtaServer, OtaServerConfig};
+use ipatool_core::ota::{OtaEvent, OtaServer, OtaServerConfig, parse_reflector_setting};
 
 use crate::output::{self, OutputFormat};
 use crate::tui::TerminalSession;
@@ -33,6 +33,7 @@ pub async fn install(
     ipa: PathBuf,
     host: Option<String>,
     port: Option<u16>,
+    reflector: Option<String>,
     once: bool,
     non_interactive: bool,
     format: OutputFormat,
@@ -55,6 +56,13 @@ pub async fn install(
     let mut cfg = OtaServerConfig::new(ipa.clone(), ca_dir);
     cfg.host = host;
     cfg.port = port;
+    if let Some(raw) = reflector
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cfg.reflector_url = parse_reflector_setting(raw).context("invalid --reflector value")?;
+    }
 
     let (server, event_rx) = OtaServer::start(cfg)
         .await

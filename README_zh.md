@@ -42,8 +42,8 @@
 - **多账户秒切**：为不同地区的 Apple ID 设置别名（`us`、`jp`），在 TUI、CLI 与 iOS 客户端一键切换，告别反复退出重登，且绝不中断后台下载。
 - **5 平台全覆盖 + 下架应用找回**：下载并降级 iOS、iPadOS、tvOS、visionOS（`.ipa`）与 macOS（`.pkg`），内置 Apple DAAP **已购与下架资料库**。
 - **交互式 TUI**：运行 `ipatool` 即可在键盘界面内完成搜索、已购库筛选、多任务并发下载、账号切换，以及按 **`v`** 一键查看历史版本。
-- **免越狱免 JIT 原生 iOS 客户端**：安装 `ipatool-ios.ipa`（~4.5 MB，中英双语），日常可直接在 iPhone / iPad 上原地下载、降级并通过回环 OTA 或 TrollStore 安装。
-- **局域网扫码无线安装（OTA）**：在 TUI 按 `i`（或运行 `ipatool install`）直接弹出终端二维码，Wi-Fi 隔空装到手机。
+- **免越狱免 JIT 原生 iOS 客户端**：安装 `ipatool-ios.ipa`（~5 MB，中英双语），日常可直接在 iPhone / iPad 上原地下载、降级并**免装根证书一键直装**（覆盖 iOS 15+，断网自动回退本地 CA 离线安装），同时兼容 TrollStore。
+- **免证书局域网扫码无线安装（OTA）**：在 TUI 按 `i`（或运行 `ipatool install`）直接弹出终端二维码，Wi-Fi 局域网免证书隔空秒装（默认明文 HTTP 局域网传输；如需全程本地 CA HTTPS 加密或自建清单服务，可传 `--reflector off|<https://...>` 或设置 `IPATOOL_OTA_REFLECTOR`，断网及 Tailscale 自动回退本地 CA 加密传输）。
 - **极致轻量稳健**：~3 MB 纯原生 Rust 二进制、零 GC、`O(1)` 流式断点续传、零重压缩 IPA 修补、~42 MB 轻量 C-ABI 签名缓存。
 
 <details>
@@ -94,7 +94,7 @@ mise use -g "ubi:Kosthi/ipatool-rs[exe=ipatool]"
 
 ### iOS 客户端
 
-独立 SwiftUI 客户端（`ipatool-ios.ipa`，约 4.5 MB，中英双语）——**无需越狱、无需 JIT**，安装后日常即可独立在手机上运行：
+独立 SwiftUI 客户端（`ipatool-ios.ipa`，约 5 MB，中英双语）——**无需越狱、无需 JIT**，安装后日常即可独立在手机上运行：
 
 <p>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json&amp;r=sidestore"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E6%B7%BB%E5%8A%A0-SideStore-8E5FF5?style=for-the-badge" alt="一键添加到 SideStore"></a>
@@ -172,6 +172,7 @@ ipatool version meta -b com.tencent.xin --version-id 865432100
 **局域网 OTA 与动态 Shell 补全**：
 ```bash
 ipatool install ./app.ipa --once --host 192.168.1.50 --port 8443
+ipatool install ./app.ipa --reflector off                      # 强制本地 CA HTTPS 加密（不请求外部清单服务；也支持 IPATOOL_OTA_REFLECTOR=off|<https://...>）
 source <(ipatool completions bash)     # 或：zsh | ipatool completions fish | source
 ```
 
@@ -206,6 +207,7 @@ ipatool-rs/
 ├── crates/ipatool-cli/    # `ipatool` 命令行与 ratatui TUI
 ├── crates/ipatool-ffi/    # 供 iOS 调用的 UniFFI 绑定层
 ├── ios/                   # 原生 SwiftUI iOS 15+ 客户端（中英双语，XcodeGen）
+├── workers/               # 无状态免证书 OTA 清单 Cloudflare Worker（仅允许 127.0.0.1 与 RFC 1918 私网）
 └── patches/ & scripts/    # Unicorn 2.1.4 免 JIT TCI 补丁与 iOS IPA 构建脚本
 ```
 

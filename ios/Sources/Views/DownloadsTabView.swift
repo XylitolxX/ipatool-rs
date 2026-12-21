@@ -292,8 +292,17 @@ private struct OtaSessionStatusCard: View {
             HStack {
                 Image(systemName: statusIcon)
                     .foregroundColor(statusColor)
-                Text(sessionState.displayTitle)
-                    .font(.subheadline.weight(.semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sessionState.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                    if let routeCaption = transportCaption {
+                        Text(routeCaption)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
                 Spacer()
                 Button(L10n.tr("common.close")) {
                     otaManager.stopSession(id: sessionState.id)
@@ -325,19 +334,48 @@ private struct OtaSessionStatusCard: View {
                 Text(L10n.tr("downloads.ota.prompting_install"))
                     .font(.caption)
                     .foregroundColor(.secondary)
-                AdaptivePairStack(spacing: 8) {
+                switch sessionState.activeTransport {
+                case .zeroCaRemote:
+                    AdaptivePairStack(spacing: 8) {
+                        Button(L10n.tr("downloads.ota.retrigger_button")) {
+                            otaManager.retriggerSystemPrompt(for: sessionState.id)
+                        }
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } second: {
+                        Button(L10n.tr("downloads.ota.switch_local_ca_button")) {
+                            otaManager.switchToOfflineLocalCa(for: sessionState.id)
+                        }
+                        .font(.caption)
+                        .lineLimit(1)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                case .offlineLocalCa, .none:
+                    AdaptivePairStack(spacing: 8) {
+                        Button(L10n.tr("downloads.ota.retrigger_button")) {
+                            otaManager.retriggerSystemPrompt(for: sessionState.id)
+                        }
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } second: {
+                        Button(L10n.tr("downloads.ota.ca_guide_short_button")) {
+                            otaManager.openCaGuide(for: sessionState.id)
+                        }
+                        .font(.caption)
+                        .lineLimit(1)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                case .trollStore:
                     Button(L10n.tr("downloads.ota.retrigger_button")) {
                         otaManager.retriggerSystemPrompt(for: sessionState.id)
                     }
                     .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } second: {
-                    Button(L10n.tr("downloads.ota.ca_guide_short_button")) {
-                        otaManager.openCaGuide(for: sessionState.id)
-                    }
-                    .font(.caption)
                     .lineLimit(1)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -376,6 +414,20 @@ private struct OtaSessionStatusCard: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private var transportCaption: String? {
+        guard let info = sessionState.activeSession else { return nil }
+        switch sessionState.activeTransport {
+        case let .zeroCaRemote(host):
+            return L10n.fmt("downloads.ota.route_zero_ca", host)
+        case let .offlineLocalCa(host):
+            return L10n.fmt("downloads.ota.route_offline_ca", host)
+        case .trollStore:
+            return "TrollStore · 127.0.0.1"
+        case .none:
+            return info.host
+        }
     }
 
     private var statusIcon: String {

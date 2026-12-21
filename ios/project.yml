@@ -47,6 +47,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         LSApplicationQueriesSchemes:
           - apple-magnifier
+        NSLocalNetworkUsageDescription: "Used only as an offline fallback on iOS 15–16 to resolve the on-device loopback OTA server."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:

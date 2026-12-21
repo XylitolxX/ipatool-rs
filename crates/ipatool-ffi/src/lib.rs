@@ -25,7 +25,9 @@ use ipatool_core::ipa::patch::{
 };
 use ipatool_core::model::storefront::STOREFRONTS;
 use ipatool_core::model::{Account, AccountId, PackageFormat, Platform, ProfileAlias};
-use ipatool_core::ota::{OtaCa, OtaServer, OtaServerConfig};
+use ipatool_core::ota::{
+    DEFAULT_OTA_REFLECTOR_URL, OtaCa, OtaServer, OtaServerConfig, normalize_reflector_base_url,
+};
 use ipatool_core::sap::{self, ActionSigner};
 
 pub use error::FfiError;
@@ -38,6 +40,18 @@ pub use types::{
 };
 
 uniffi::setup_scaffolding!();
+
+/// Returns the default stateless HTTPS manifest reflector base URL (`https://ota.claudx.top`).
+#[uniffi::export]
+pub fn default_ota_reflector_url() -> String {
+    DEFAULT_OTA_REFLECTOR_URL.to_string()
+}
+
+/// Validates and normalizes a custom stateless HTTPS manifest reflector base URL.
+#[uniffi::export]
+pub fn normalize_ota_reflector_url(raw_url: String) -> Result<String, FfiError> {
+    normalize_reflector_base_url(&raw_url).map_err(FfiError::from)
+}
 
 const PENDING_SAP_TTL: Duration = Duration::from_secs(300);
 const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -1202,8 +1216,8 @@ impl IpatoolCore {
     }
 
     /// Starts the local loopback `OtaServer` bound strictly to loopback (`127.0.0.1` and `[::1]`)
-    /// advertising `ipatool.localhost` (RFC 6761: resolves natively to loopback offline and bypasses
-    /// both Fake-IP proxies and iOS `appstored`'s `ASDErrorDomain Code=850` literal-IP rejection),
+    /// for hybrid Tier-1 (zero-CA stateless HTTPS manifest reflector) and Tier-2 (offline LocalOnly
+    /// mDNS `ipatool-ota.local` / `ipatool.localhost` + local Root CA) on-device OTA installation,
     /// streaming `OtaEvent` progress updates to `listener`.
     pub async fn start_local_ota(
         self: Arc<Self>,
@@ -1241,14 +1255,14 @@ impl IpatoolCore {
                     let (info, route_id, rx) = existing.register_ipa(path, true)?;
                     (existing, info, route_id, rx)
                 } else {
-                    let (host, bind_ip) = resolve_local_ota_host();
                     let config = OtaServerConfig {
                         ipa_path: path,
                         ca_dir: self.ota_ca_dir.clone(),
-                        host: Some(host),
-                        bind_ip,
+                        host: None,
+                        bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                         port,
                         deterministic_token: true,
+                        reflector_url: None,
                     };
 
                     let (started, rx) = match OtaServer::start(config.clone()).await {
@@ -1679,20 +1693,6 @@ fn sanitize_filename_component(raw: &str) -> String {
     }
 }
 
-/// Chooses the advertised host and bind IP for on-device iOS OTA installation.
-///
-/// iOS `appstored` rejects literal local IP hosts (`127.0.0.1`, `::1`, and even the device's
-/// own Wi-Fi LAN IP) and bare `localhost` via `nw_path_evaluator` with `ASDErrorDomain Code=850`
-/// (`"The manifest URL isn't external"`). Using the RFC 6761 subdomain `ipatool.localhost`
-/// resolves natively to `127.0.0.1` / `::1` offline (unaffected by Fake-IP VPNs/proxies) while
-/// passing `appstored`'s external manifest URL validation.
-fn resolve_local_ota_host() -> (String, IpAddr) {
-    (
-        "ipatool.localhost".to_string(),
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-    )
-}
-
 fn directory_size(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
@@ -1867,41 +1867,89 @@ mod tests {
             .expect("start loopback OTA server");
 
         let info = handle.info();
-        assert!(info.manifest_url.starts_with("https://ipatool.localhost:"));
-        assert!(info.ca_url.starts_with("http://ipatool.localhost:"));
-        assert!(info.ipa_url.starts_with("https://ipatool.localhost:"));
+        assert!(
+            info.host.ends_with(".local")
+                || info.host == "ipatool.localhost"
+                || info.host == "localhost",
+            "unexpected local OTA host: {}",
+            info.host
+        );
+        assert!(
+            info.manifest_url
+                .starts_with(&format!("https://{}:", info.host))
+        );
+        assert!(info.ca_url.starts_with("http://127.0.0.1:"));
+        assert!(info.ca_url.ends_with("/ca.mobileconfig"));
+        assert!(info.ipa_url.starts_with(&format!("https://{}:", info.host)));
         assert!(info.http_ipa_url.starts_with("http://127.0.0.1:"));
-        assert!(info.ping_url.starts_with("https://ipatool.localhost:"));
+        assert!(
+            info.ping_url
+                .starts_with(&format!("https://{}:", info.host))
+        );
         assert!(info.itms_url.starts_with("itms-services://"));
+        assert_eq!(default_ota_reflector_url(), "https://ota.claudx.top");
+        assert_eq!(
+            normalize_ota_reflector_url("https://ota.example.com/".to_string()).unwrap(),
+            "https://ota.example.com"
+        );
+        assert!(normalize_ota_reflector_url("http://ota.example.com".to_string()).is_err());
+        let default_itms = handle
+            .remote_itms_url_for(default_ota_reflector_url())
+            .expect("build default reflector itms URL");
+        assert!(default_itms.starts_with(
+            "itms-services://?action=download-manifest&url=https%3A%2F%2Fota.claudx.top%2Fv1%2Fm%2F"
+        ));
+        assert_eq!(
+            handle
+                .reflector_ping_url_for(default_ota_reflector_url())
+                .unwrap(),
+            "https://ota.claudx.top/v1/ping"
+        );
+        let custom_itms = handle
+            .remote_itms_url_for("https://ota.example.com/".to_string())
+            .expect("build custom reflector itms URL");
+        assert!(custom_itms.starts_with(
+            "itms-services://?action=download-manifest&url=https%3A%2F%2Fota.example.com%2Fv1%2Fm%2F"
+        ));
         assert_eq!(info.ca_fingerprint, core.ota_ca_fingerprint().unwrap());
 
-        // Fetch CA certificate over loopback HTTP to verify listener is bound and events fire.
-        // Pin `ipatool.localhost` explicitly so Linux/Windows CI runners without RFC 6761
-        // subdomain resolution in `/etc/hosts` still connect cleanly to 127.0.0.1.
+        // Fetch both `.mobileconfig` profile and raw `.cer` directly over literal `127.0.0.1`
+        // (zero DNS required — matches iOS 15–27+ Safari profile download).
         let http_client = reqwest::Client::builder()
             .no_proxy()
-            .resolve(
-                "ipatool.localhost",
-                std::net::SocketAddr::from(([127, 0, 0, 1], info.port)),
-            )
             .build()
             .expect("build HTTP client");
-        let ca_resp = http_client
+        let profile_resp = http_client
             .get(&info.ca_url)
             .send()
             .await
-            .expect("GET ca_url");
+            .expect("GET ca_url (.mobileconfig)");
+        assert!(profile_resp.status().is_success());
+        assert_eq!(
+            profile_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/x-apple-aspen-config")
+        );
+
+        let ca_cer_url = format!("http://127.0.0.1:{}/{}/ca.cer", info.port, info.token);
+        let ca_resp = http_client
+            .get(&ca_cer_url)
+            .send()
+            .await
+            .expect("GET ca.cer");
         assert!(ca_resp.status().is_success());
         let ca_der = ca_resp.bytes().await.unwrap();
         assert!(!ca_der.is_empty());
 
-        // Verify HTTPS `HEAD` on `manifest.plist` works with the issued `ipatool.localhost` SAN.
+        // Verify HTTPS `HEAD` on `manifest.plist` works with the issued leaf SAN.
         let root_cert = reqwest::Certificate::from_der(&ca_der).expect("parse CA DER");
         let https_client = reqwest::Client::builder()
             .no_proxy()
             .add_root_certificate(root_cert)
             .resolve(
-                "ipatool.localhost",
+                &info.host,
                 std::net::SocketAddr::from(([127, 0, 0, 1], info.port)),
             )
             .build()

@@ -8,7 +8,7 @@ struct CaTrustGuideSheet: View {
     @ScaledMetric(relativeTo: .subheadline) private var stepBadgeDiameter: CGFloat = 26
 
     private var caDownloadDisplayUrl: String {
-        sessionState.activeSession?.caUrl ?? "http://ipatool.localhost/ca.cer"
+        sessionState.activeSession?.caUrl ?? L10n.tr("ca_guide.step1.local_url_fallback")
     }
 
     var body: some View {

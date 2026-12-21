@@ -5,7 +5,9 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
-use ipatool_core::ota::{OtaEvent, OtaServer, OtaSessionInfo};
+use std::net::IpAddr;
+
+use ipatool_core::ota::{OtaEvent, OtaServer, OtaSessionInfo, is_reflector_allowed_ipv4};
 
 use super::format_bytes;
 use super::theme::{ColorProfile, Theme};
@@ -157,6 +159,18 @@ impl OtaUiState {
             .get(self.candidate_idx)
             .map(|c| c.interface.as_str())
             .or(info.interface.as_deref())
+    }
+
+    pub fn is_zero_ca_eligible(&self) -> bool {
+        if !self.server.is_reflector_enabled() {
+            return false;
+        }
+        let info = self.info();
+        info.port >= 1024
+            && info
+                .candidates
+                .get(self.candidate_idx)
+                .is_some_and(|c| matches!(c.ip, IpAddr::V4(v4) if is_reflector_allowed_ipv4(v4)))
     }
 
     pub fn can_switch_interface(&self) -> bool {
@@ -461,10 +475,12 @@ fn render_info_column(f: &mut Frame, state: &OtaUiState, area: Rect, theme: &The
         }
         _ => {
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                " First scan guides 1-time CA trust; next scans install in 1 tap.",
-                theme.label,
-            )));
+            let mode_hint = if state.is_zero_ca_eligible() {
+                " Zero-CA on LAN Wi-Fi — scan QR & tap Install (auto CA fallback offline)."
+            } else {
+                " HTTPS mode — first scan guides 1-time CA trust; next scans install in 1 tap."
+            };
+            lines.push(Line::from(Span::styled(mode_hint, theme.label)));
             lines.push(Line::from(Span::styled(
                 format!(" CA SHA-256: {}", info.ca_fingerprint),
                 theme.label,
@@ -487,7 +503,7 @@ fn stage_badge(stage: &OtaUiStage, theme: &Theme) -> (&'static str, Style) {
     match stage {
         OtaUiStage::WaitingForScan => ("● Waiting for iPhone Camera scan...", theme.warning),
         OtaUiStage::DeviceConnected => (
-            "● iPhone connected — checking HTTPS trust...",
+            "● iPhone connected — preparing OTA install...",
             theme.accent_bold,
         ),
         OtaUiStage::CaInstallPending => (

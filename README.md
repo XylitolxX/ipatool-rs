@@ -42,8 +42,8 @@
 - **Multi-account switching**: Save regional Apple IDs with aliases (`us`, `jp`) and switch instantly across TUI, CLI, and iOS — no more signing out and back in, and active downloads never break.
 - **All 5 Apple platforms + delisted apps**: Download and downgrade iOS, iPadOS, tvOS, visionOS (`.ipa`) and macOS (`.pkg`) — including **purchased & delisted apps** via Apple DAAP Library.
 - **Interactive TUI**: Run `ipatool` for Search, Purchased Library, concurrent Downloads, Account switching, and one-key version history (`v`).
-- **Native iOS app (no jailbreak, no JIT)**: Install `ipatool-ios.ipa` (~4.5 MB, EN/中文) to download, downgrade, and install straight on-device via loopback OTA or TrollStore.
-- **Wireless QR OTA install**: Press `i` in the TUI (or run `ipatool install`) to beam any `.ipa` to your iPhone over Wi-Fi — no cables.
+- **Native iOS app (no jailbreak, no JIT)**: Install `ipatool-ios.ipa` (~5 MB, EN/中文) to download, downgrade, and install straight on-device — **zero-CA one-tap OTA** on iOS 15+ (with automatic offline local-CA fallback) or TrollStore.
+- **Zero-CA wireless QR OTA install**: Press `i` in the TUI (or run `ipatool install`) to beam any `.ipa` to your iPhone over Wi-Fi with zero CA setup (cleartext LAN HTTP by default; pass `--reflector off` or set `IPATOOL_OTA_REFLECTOR=off` for encrypted local-CA HTTPS, which is also used automatically offline or over Tailscale).
 - **Tiny & lightweight**: ~3 MB native Rust binary, zero GC, `O(1)` streaming downloads with HTTP `Range` resume, zero-recompression IPA patching, and ~42 MB C-ABI signing cache.
 
 <details>
@@ -94,7 +94,7 @@ mise use -g "ubi:Kosthi/ipatool-rs[exe=ipatool]"
 
 ### iOS App
 
-Standalone SwiftUI client (`ipatool-ios.ipa`, ~4.5 MB, EN/zh-Hans) — **no jailbreak, no JIT**, runs on-device once installed:
+Standalone SwiftUI client (`ipatool-ios.ipa`, ~5 MB, EN/zh-Hans) — **no jailbreak, no JIT**, runs on-device once installed:
 
 <p>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json&amp;r=sidestore"><img src="https://img.shields.io/badge/Add%20to-SideStore-8E5FF5?style=for-the-badge" alt="Add to SideStore"></a>
@@ -172,6 +172,7 @@ ipatool version meta -b com.tencent.xin --version-id 865432100
 **Wireless LAN QR OTA & shell completions**:
 ```bash
 ipatool install ./app.ipa --once --host 192.168.1.50 --port 8443
+ipatool install ./app.ipa --reflector off                      # local-CA HTTPS only (no external reflector; also IPATOOL_OTA_REFLECTOR=off|<https://...>)
 source <(ipatool completions bash)     # or: zsh | ipatool completions fish | source
 ```
 
@@ -206,6 +207,7 @@ ipatool-rs/
 ├── crates/ipatool-cli/    # `ipatool` binary (ratatui TUI + clap CLI)
 ├── crates/ipatool-ffi/    # UniFFI bindings for iOS
 ├── ios/                   # Native SwiftUI iOS 15+ app (EN/zh-Hans, XcodeGen)
+├── workers/               # Stateless Cloudflare Worker for zero-CA OTA manifests (127.0.0.1 & RFC 1918 only)
 └── patches/ & scripts/    # Unicorn 2.1.4 zero-JIT TCI patch & iOS IPA build scripts
 ```
 

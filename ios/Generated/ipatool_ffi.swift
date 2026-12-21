@@ -1201,7 +1201,26 @@ public func FfiConverterTypeFfiOtaEventCallback_lift(_ handle: UInt64) throws ->
  */
 public protocol FfiOtaServerHandleProtocol: AnyObject, Sendable {
     
+    /**
+     * Ensures this loopback route has an `appstored`-compatible hostname for Tier-2 offline
+     * local-CA installation (`ipatool.localhost` on iOS 17+, or lazily-registered
+     * `ipatool-ota.local` on iOS 15–16). Returns the updated session info (and persists it on
+     * this handle), or an error if local mDNS activation failed on a `localhost`-only system.
+     */
+    func activateOfflineMdns() async throws  -> FfiOtaSessionInfo
+    
     func info()  -> FfiOtaSessionInfo
+    
+    /**
+     * Returns the `{reflector_base_url}/v1/ping` health-check URL for a reflector base URL.
+     */
+    func reflectorPingUrlFor(reflectorBaseUrl: String) throws  -> String
+    
+    /**
+     * Builds a zero-CA `itms-services://` URL using a stateless HTTPS manifest reflector
+     * base URL (e.g. `https://ota.claudx.top` or a self-hosted Worker) for this active OTA route.
+     */
+    func remoteItmsUrlFor(reflectorBaseUrl: String) throws  -> String
     
     /**
      * Unregisters this IPA route immediately without interrupting other concurrent OTA sessions;
@@ -1266,11 +1285,60 @@ open class FfiOtaServerHandle: FfiOtaServerHandleProtocol, @unchecked Sendable {
     
 
     
+    /**
+     * Ensures this loopback route has an `appstored`-compatible hostname for Tier-2 offline
+     * local-CA installation (`ipatool.localhost` on iOS 17+, or lazily-registered
+     * `ipatool-ota.local` on iOS 15–16). Returns the updated session info (and persists it on
+     * this handle), or an error if local mDNS activation failed on a `localhost`-only system.
+     */
+open func activateOfflineMdns()async throws  -> FfiOtaSessionInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_ipatool_ffi_fn_method_ffiotaserverhandle_activate_offline_mdns(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_ipatool_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_ipatool_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_ipatool_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeFfiOtaSessionInfo_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
 open func info() -> FfiOtaSessionInfo  {
     return try!  FfiConverterTypeFfiOtaSessionInfo_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ipatool_ffi_fn_method_ffiotaserverhandle_info(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns the `{reflector_base_url}/v1/ping` health-check URL for a reflector base URL.
+     */
+open func reflectorPingUrlFor(reflectorBaseUrl: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_ipatool_ffi_fn_method_ffiotaserverhandle_reflector_ping_url_for(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(reflectorBaseUrl),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Builds a zero-CA `itms-services://` URL using a stateless HTTPS manifest reflector
+     * base URL (e.g. `https://ota.claudx.top` or a self-hosted Worker) for this active OTA route.
+     */
+open func remoteItmsUrlFor(reflectorBaseUrl: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_ipatool_ffi_fn_method_ffiotaserverhandle_remote_itms_url_for(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(reflectorBaseUrl),uniffiCallStatus
     )
 })
 }
@@ -1493,8 +1561,8 @@ public protocol IpatoolCoreProtocol: AnyObject, Sendable {
     
     /**
      * Starts the local loopback `OtaServer` bound strictly to loopback (`127.0.0.1` and `[::1]`)
-     * advertising `ipatool.localhost` (RFC 6761: resolves natively to loopback offline and bypasses
-     * both Fake-IP proxies and iOS `appstored`'s `ASDErrorDomain Code=850` literal-IP rejection),
+     * for hybrid Tier-1 (zero-CA stateless HTTPS manifest reflector) and Tier-2 (offline LocalOnly
+     * mDNS `ipatool-ota.local` / `ipatool.localhost` + local Root CA) on-device OTA installation,
      * streaming `OtaEvent` progress updates to `listener`.
      */
     func startLocalOta(ipaPath: String, port: UInt16?, listener: FfiOtaEventCallback?) async throws  -> FfiOtaServerHandle
@@ -1937,8 +2005,8 @@ open func setAccountAlias(accountId: String, alias: String?)throws  -> FfiAccoun
     
     /**
      * Starts the local loopback `OtaServer` bound strictly to loopback (`127.0.0.1` and `[::1]`)
-     * advertising `ipatool.localhost` (RFC 6761: resolves natively to loopback offline and bypasses
-     * both Fake-IP proxies and iOS `appstored`'s `ASDErrorDomain Code=850` literal-IP rejection),
+     * for hybrid Tier-1 (zero-CA stateless HTTPS manifest reflector) and Tier-2 (offline LocalOnly
+     * mDNS `ipatool-ota.local` / `ipatool.localhost` + local Root CA) on-device OTA installation,
      * streaming `OtaEvent` progress updates to `listener`.
      */
 open func startLocalOta(ipaPath: String, port: UInt16?, listener: FfiOtaEventCallback?)async throws  -> FfiOtaServerHandle  {
@@ -2348,23 +2416,33 @@ public func FfiConverterTypeFfiDownloadedIpa_lift(_ buf: RustBuffer) throws -> F
 
 
 /**
- * Session endpoints and metadata for a running loopback `OtaServer` (`ipatool.localhost`).
+ * Session endpoints and metadata for a running loopback `OtaServer`.
  */
 public struct FfiOtaSessionInfo: Equatable, Hashable {
+    /**
+     * Active loopback TLS host (`ipatool-ota.local`, `ipatool.localhost`, or `localhost`).
+     */
+    public var host: String
     public var port: UInt16
     public var token: String
     public var manifestUrl: String
+    /**
+     * Offline / local-CA `itms-services://` URL pointing to `manifest_url`.
+     */
     public var itmsUrl: String
+    /**
+     * Plain HTTP `127.0.0.1` `.mobileconfig` profile URL for Safari CA installation (no DNS).
+     */
     public var caUrl: String
     public var ipaUrl: String
     /**
-     * Plain HTTP loopback IPA URL (`http://127.0.0.1:{port}/{token}/app.ipa`) for
-     * CA-free installation via TrollStore (`apple-magnifier://install?url=...`).
+     * Plain HTTP loopback IPA URL (`http://127.0.0.1:{port}/{token}/app.ipa`) used both by
+     * TrollStore (`apple-magnifier://install?url=...`) and iOS `appstored` `software-package`.
      */
     public var httpIpaUrl: String
     /**
-     * HTTPS probe endpoint (`https://ipatool.localhost:{port}/{token}/ping`) used by iOS
-     * `URLSession` to verify system Root CA trust before launching `itms-services://`.
+     * HTTPS probe endpoint (`https://{host}:{port}/{token}/ping`) used by iOS
+     * `URLSession` to verify system Root CA trust before launching offline `itms-services://`.
      */
     public var pingUrl: String
     public var landingUrl: String
@@ -2376,15 +2454,25 @@ public struct FfiOtaSessionInfo: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(port: UInt16, token: String, manifestUrl: String, itmsUrl: String, caUrl: String, ipaUrl: String, 
+    public init(
         /**
-         * Plain HTTP loopback IPA URL (`http://127.0.0.1:{port}/{token}/app.ipa`) for
-         * CA-free installation via TrollStore (`apple-magnifier://install?url=...`).
+         * Active loopback TLS host (`ipatool-ota.local`, `ipatool.localhost`, or `localhost`).
+         */host: String, port: UInt16, token: String, manifestUrl: String, 
+        /**
+         * Offline / local-CA `itms-services://` URL pointing to `manifest_url`.
+         */itmsUrl: String, 
+        /**
+         * Plain HTTP `127.0.0.1` `.mobileconfig` profile URL for Safari CA installation (no DNS).
+         */caUrl: String, ipaUrl: String, 
+        /**
+         * Plain HTTP loopback IPA URL (`http://127.0.0.1:{port}/{token}/app.ipa`) used both by
+         * TrollStore (`apple-magnifier://install?url=...`) and iOS `appstored` `software-package`.
          */httpIpaUrl: String, 
         /**
-         * HTTPS probe endpoint (`https://ipatool.localhost:{port}/{token}/ping`) used by iOS
-         * `URLSession` to verify system Root CA trust before launching `itms-services://`.
+         * HTTPS probe endpoint (`https://{host}:{port}/{token}/ping`) used by iOS
+         * `URLSession` to verify system Root CA trust before launching offline `itms-services://`.
          */pingUrl: String, landingUrl: String, caFingerprint: String, displayName: String, bundleId: String, bundleVersion: String, fileSize: UInt64) {
+        self.host = host
         self.port = port
         self.token = token
         self.manifestUrl = manifestUrl
@@ -2417,6 +2505,7 @@ public struct FfiConverterTypeFfiOtaSessionInfo: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiOtaSessionInfo {
         return
             try FfiOtaSessionInfo(
+                host: FfiConverterString.read(from: &buf), 
                 port: FfiConverterUInt16.read(from: &buf), 
                 token: FfiConverterString.read(from: &buf), 
                 manifestUrl: FfiConverterString.read(from: &buf), 
@@ -2435,6 +2524,7 @@ public struct FfiConverterTypeFfiOtaSessionInfo: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: FfiOtaSessionInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.host, into: &buf)
         FfiConverterUInt16.write(value.port, into: &buf)
         FfiConverterString.write(value.token, into: &buf)
         FfiConverterString.write(value.manifestUrl, into: &buf)
@@ -3819,6 +3909,27 @@ fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: In
         print("uniffiFutureContinuationCallback invalid handle")
     }
 }
+/**
+ * Returns the default stateless HTTPS manifest reflector base URL (`https://ota.claudx.top`).
+ */
+public func defaultOtaReflectorUrl() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ipatool_ffi_fn_func_default_ota_reflector_url(uniffiCallStatus
+    )
+})
+}
+/**
+ * Validates and normalizes a custom stateless HTTPS manifest reflector base URL.
+ */
+public func normalizeOtaReflectorUrl(rawUrl: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_ipatool_ffi_fn_func_normalize_ota_reflector_url(
+        FfiConverterString.lower(rawUrl),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -3834,6 +3945,12 @@ private let initializationResult: InitializationResult = {
     let scaffolding_contract_version = ffi_ipatool_ffi_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_func_default_ota_reflector_url() != 60923) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_func_normalize_ota_reflector_url() != 22554) {
+        return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_cache_size_bytes() != 49093) {
         return InitializationResult.apiChecksumMismatch
@@ -3898,7 +4015,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_set_account_alias() != 46342) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_start_local_ota() != 33581) {
+    if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_start_local_ota() != 16511) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_supported_storefronts() != 33606) {
@@ -3919,7 +4036,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ipatool_ffi_checksum_method_ffiotaeventcallback_on_event() != 18521) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ipatool_ffi_checksum_method_ffiotaserverhandle_activate_offline_mdns() != 51736) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ipatool_ffi_checksum_method_ffiotaserverhandle_info() != 13876) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_method_ffiotaserverhandle_reflector_ping_url_for() != 10022) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_method_ffiotaserverhandle_remote_itms_url_for() != 33073) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ffiotaserverhandle_shutdown() != 54744) {

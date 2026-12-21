@@ -44,11 +44,17 @@ fn classify_lang_tag(tag: &str) -> Option<LandingLang> {
     }
 }
 
+pub struct ZeroCaEndpoints<'a> {
+    pub ping_url: &'a str,
+    pub itms_url: &'a str,
+}
+
 pub struct LandingPageParams<'a> {
     pub meta: &'a IpaMetadata,
     pub https_ping_url: &'a str,
-    pub ca_cert_url: &'a str,
+    pub ca_profile_url: &'a str,
     pub itms_url: &'a str,
+    pub zero_ca: Option<ZeroCaEndpoints<'a>>,
     pub ca_fingerprint: &'a str,
     pub lang: LandingLang,
 }
@@ -67,12 +73,20 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
     let version_html = escape_html(&version_display);
     let size_html = format_size(params.meta.file_size);
     let fp_html = escape_html(params.ca_fingerprint);
-    let ca_url_attr = escape_html(params.ca_cert_url);
-    let itms_url_attr = escape_html(params.itms_url);
+    let ca_url_attr = escape_html(params.ca_profile_url);
+    let has_zero_ca = params.zero_ca.is_some();
+    let initial_itms_attr = escape_html(
+        params
+            .zero_ca
+            .as_ref()
+            .map_or(params.itms_url, |z| z.itms_url),
+    );
 
-    let initial_status_text = match params.lang {
-        LandingLang::En => "Checking local HTTPS certificate trust…",
-        LandingLang::Zh => "正在检测本地 HTTPS 证书信任状态…",
+    let initial_status_text = match (has_zero_ca, params.lang) {
+        (true, LandingLang::En) => "Preparing Zero-CA wireless install…",
+        (true, LandingLang::Zh) => "正在准备免证书无线安装…",
+        (false, LandingLang::En) => "Checking local HTTPS certificate trust…",
+        (false, LandingLang::Zh) => "正在检测本地 HTTPS 证书信任状态…",
     };
 
     let apple_id_banner = match &params.meta.apple_id {
@@ -85,14 +99,20 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
         None => String::new(),
     };
 
-    let ping_js = serde_json::to_string(params.https_ping_url).unwrap_or_else(|_| "\"\"".into());
-    let itms_js = serde_json::to_string(params.itms_url).unwrap_or_else(|_| "\"\"".into());
+    let ping_js = serde_json::to_string(params.https_ping_url).expect("str serializes");
+    let itms_js = serde_json::to_string(params.itms_url).expect("str serializes");
+    let zero_ca_ping_js = serde_json::to_string(&params.zero_ca.as_ref().map(|z| z.ping_url))
+        .expect("str serializes");
+    let zero_ca_itms_js = serde_json::to_string(&params.zero_ca.as_ref().map(|z| z.itms_url))
+        .expect("str serializes");
+    let ca_card_initial_class = if has_zero_ca { "card hidden" } else { "card" };
 
     format!(
         r#"<!DOCTYPE html>
 <html lang="{html_lang}" data-lang="{data_lang}">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>{title_html} — ipatool OTA</title>
 <style>
@@ -240,20 +260,20 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
       <span class="lang-zh">版本 {version_html} · {size_html}</span>
     </div>
     {apple_id_banner}
-    <a id="install-btn" class="btn btn-primary" href="{itms_url_attr}">
+    <a id="install-btn" class="btn btn-primary" href="{initial_itms_attr}">
       <span class="lang-en">Install Over-the-Air</span>
       <span class="lang-zh">立即无线安装</span>
     </a>
   </div>
 
-  <div id="ca-card" class="card">
+  <div id="ca-card" class="{ca_card_initial_class}">
     <div class="steps-title">
-      <span class="lang-en">First-Time Setup: Trust Local Certificate</span>
-      <span class="lang-zh">首次使用：信任本地证书（每台设备只需一次）</span>
+      <span class="lang-en">Offline / Encrypted Mode: Trust Local Certificate</span>
+      <span class="lang-zh">离线 / 加密模式：信任本地证书（每台设备只需一次）</span>
     </div>
     <div class="meta">
-      <span class="lang-en">iOS wireless installation (itms-services) requires a trusted HTTPS connection. Complete this one-time setup on this device for instant installs in the future:</span>
-      <span class="lang-zh">iOS 隔空安装 (itms-services) 强制要求受信任的 HTTPS 连接。只需在此设备配置一次，后续扫码即可秒装：</span>
+      <span class="lang-en">Needed when installing offline, over Tailscale, or when encrypted HTTPS LAN transfer is preferred. Complete this one-time setup on this device:</span>
+      <span class="lang-zh">离线内网安装、使用 Tailscale 或需要局域网 HTTPS 加密传输时，只需在此设备配置一次本地证书：</span>
     </div>
     <a class="btn btn-secondary" href="{ca_url_attr}">
       <span class="lang-en">① Download Local Root Certificate (CA)</span>
@@ -276,7 +296,7 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
   </div>
 
   <div id="ca-toggle" class="footer-toggle hidden">
-    <span class="lang-en">Install prompt didn’t appear? </span><span class="lang-zh">无法弹出安装框？</span><a id="ca-reinstall-link"><span class="lang-en">Reinstall local root certificate</span><span class="lang-zh">点此重新安装本地根证书</span></a>
+    <span class="lang-en">Need encrypted HTTPS or prompt didn’t appear? </span><span class="lang-zh">需要 HTTPS 加密传输或未弹出安装框？</span><a id="ca-reinstall-link"><span class="lang-en">Use local root certificate</span><span class="lang-zh">切换本地根证书模式</span></a>
   </div>
 </div>
 
@@ -284,30 +304,38 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
 (function() {{
   var PING_URL = {ping_js};
   var ITMS_URL = {itms_js};
+  var ZERO_CA_PING_URL = {zero_ca_ping_js};
+  var ZERO_CA_ITMS_URL = {zero_ca_itms_js};
   var STATUS_TEXT = {{
     en: {{
+      checkingZeroCa: "Preparing Zero-CA wireless install…",
+      zeroCaReady: "✓ Zero-CA ready — launching installer…",
       checking: "Checking local HTTPS certificate trust…",
       trusted: "✓ Local HTTPS certificate trusted — launching installer…",
-      untrusted: "First-time setup: install & trust the local certificate below"
+      untrusted: "First-time HTTPS setup: install & trust the local certificate below"
     }},
     zh: {{
+      checkingZeroCa: "正在准备免证书无线安装…",
+      zeroCaReady: "✓ 免证书就绪，正在唤起安装…",
       checking: "正在检测本地 HTTPS 证书信任状态…",
       trusted: "✓ 本地 HTTPS 证书已信任，正在唤起安装…",
-      untrusted: "首次使用：请先安装并信任下方本地证书"
+      untrusted: "首次加密安装：请先安装并信任下方本地证书"
     }}
   }};
 
   var root = document.documentElement;
   var badge = document.getElementById("status-badge");
   var langBtn = document.getElementById("lang-toggle");
+  var installBtn = document.getElementById("install-btn");
   var caCard = document.getElementById("ca-card");
   var caToggle = document.getElementById("ca-toggle");
   var reinstallLink = document.getElementById("ca-reinstall-link");
 
   var currentLang = root.getAttribute("data-lang") === "zh" ? "zh" : "en";
-  var trustState = "checking";
+  var trustState = (ZERO_CA_PING_URL && ZERO_CA_ITMS_URL) ? "checkingZeroCa" : "checking";
   var launched = false;
   var pollTimer = null;
+  var forceLocalCa = false;
 
   function applyLang(lang) {{
     currentLang = lang === "zh" ? "zh" : "en";
@@ -320,21 +348,38 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
     applyLang(currentLang === "zh" ? "en" : "zh");
   }});
 
-  reinstallLink.addEventListener("click", function() {{
-    caCard.classList.remove("hidden");
-    caToggle.classList.add("hidden");
-  }});
-
-  function markTrusted(autoLaunch) {{
-    trustState = "trusted";
-    badge.className = "badge ok";
-    badge.textContent = STATUS_TEXT[currentLang].trusted;
-    caCard.classList.add("hidden");
-    caToggle.classList.remove("hidden");
+  function stopPolling() {{
     if (pollTimer) {{
       clearInterval(pollTimer);
       pollTimer = null;
     }}
+  }}
+
+  function markZeroCaReady() {{
+    if (forceLocalCa) return;
+    trustState = "zeroCaReady";
+    installBtn.setAttribute("href", ZERO_CA_ITMS_URL);
+    badge.className = "badge ok";
+    badge.textContent = STATUS_TEXT[currentLang].zeroCaReady;
+    caCard.classList.add("hidden");
+    caToggle.classList.remove("hidden");
+    stopPolling();
+    if (!launched) {{
+      launched = true;
+      setTimeout(function() {{
+        window.location.href = ZERO_CA_ITMS_URL;
+      }}, 120);
+    }}
+  }}
+
+  function markTrusted(autoLaunch) {{
+    trustState = "trusted";
+    installBtn.setAttribute("href", ITMS_URL);
+    badge.className = "badge ok";
+    badge.textContent = STATUS_TEXT[currentLang].trusted;
+    caCard.classList.add("hidden");
+    caToggle.classList.remove("hidden");
+    stopPolling();
     if (autoLaunch && !launched) {{
       launched = true;
       setTimeout(function() {{
@@ -345,6 +390,7 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
 
   function markUntrusted() {{
     trustState = "untrusted";
+    installBtn.setAttribute("href", ITMS_URL);
     badge.className = "badge";
     badge.textContent = STATUS_TEXT[currentLang].untrusted;
     caCard.classList.remove("hidden");
@@ -364,16 +410,81 @@ pub fn render_landing_html(params: &LandingPageParams<'_>) -> String {
       }});
   }}
 
-  probeTrust(true);
-  pollTimer = setInterval(function() {{
-    if (!launched) probeTrust(true);
-  }}, 2000);
+  function startLocalCaFlow() {{
+    forceLocalCa = true;
+    installBtn.setAttribute("href", ITMS_URL);
+    trustState = "checking";
+    badge.className = "badge";
+    badge.textContent = STATUS_TEXT[currentLang].checking;
+    probeTrust(true);
+    if (!pollTimer) {{
+      pollTimer = setInterval(function() {{
+        if (!launched) probeTrust(true);
+      }}, 2000);
+    }}
+  }}
+
+  installBtn.addEventListener("click", function(e) {{
+    if (trustState === "checkingZeroCa") {{
+      e.preventDefault();
+      return;
+    }}
+    launched = true;
+  }});
+
+  reinstallLink.addEventListener("click", function() {{
+    if (!forceLocalCa) {{
+      launched = false;
+      startLocalCaFlow();
+    }} else {{
+      caCard.classList.remove("hidden");
+      caToggle.classList.add("hidden");
+    }}
+  }});
+
+  function probeZeroCa() {{
+    var settled = false;
+    var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var timer = setTimeout(function() {{
+      if (settled) return;
+      settled = true;
+      if (controller) controller.abort();
+      startLocalCaFlow();
+    }}, 2500);
+
+    var opts = {{ mode: "cors", cache: "no-store", referrerPolicy: "no-referrer" }};
+    if (controller) opts.signal = controller.signal;
+
+    fetch(ZERO_CA_PING_URL, opts)
+      .then(function(r) {{
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (r.ok) {{
+          markZeroCaReady();
+        }} else {{
+          startLocalCaFlow();
+        }}
+      }})
+      .catch(function() {{
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        startLocalCaFlow();
+      }});
+  }}
+
+  if (ZERO_CA_PING_URL && ZERO_CA_ITMS_URL) {{
+    probeZeroCa();
+  }} else {{
+    startLocalCaFlow();
+  }}
 
   document.addEventListener("visibilitychange", function() {{
-    if (!document.hidden && !launched) probeTrust(true);
+    if (!document.hidden && !launched && forceLocalCa) probeTrust(true);
   }});
   window.addEventListener("focus", function() {{
-    if (!launched) probeTrust(true);
+    if (!launched && forceLocalCa) probeTrust(true);
   }});
 }})();
 </script>
@@ -454,12 +565,14 @@ mod tests {
         let en_html = render_landing_html(&LandingPageParams {
             meta: &meta,
             https_ping_url: "https://192.168.1.2:8443/tok/ping",
-            ca_cert_url: "/tok/ca.cer",
+            ca_profile_url: "/tok/ca.mobileconfig",
             itms_url: "itms-services://?action=download-manifest&url=https%3A%2F%2F192.168.1.2%3A8443%2Ftok%2Fmanifest.plist",
+            zero_ca: None,
             ca_fingerprint: "AA:BB:CC",
             lang: LandingLang::En,
         });
         assert!(en_html.contains(r#"<html lang="en" data-lang="en">"#));
+        assert!(en_html.contains(r#"<meta name="referrer" content="no-referrer">"#));
         assert!(en_html.contains("Checking local HTTPS certificate trust…"));
         assert!(en_html.contains("Install Over-the-Air"));
         assert!(en_html.contains("Certificate Trust Settings"));
@@ -468,12 +581,29 @@ mod tests {
         let zh_html = render_landing_html(&LandingPageParams {
             meta: &meta,
             https_ping_url: "https://192.168.1.2:8443/tok/ping",
-            ca_cert_url: "/tok/ca.cer",
+            ca_profile_url: "/tok/ca.mobileconfig",
             itms_url: "itms-services://?action=download-manifest&url=https%3A%2F%2F192.168.1.2%3A8443%2Ftok%2Fmanifest.plist",
+            zero_ca: None,
             ca_fingerprint: "AA:BB:CC",
             lang: LandingLang::Zh,
         });
         assert!(zh_html.contains(r#"<html lang="zh-CN" data-lang="zh">"#));
         assert!(zh_html.contains("正在检测本地 HTTPS 证书信任状态…"));
+
+        let zero_ca_html = render_landing_html(&LandingPageParams {
+            meta: &meta,
+            https_ping_url: "https://192.168.1.2:8443/tok/ping",
+            ca_profile_url: "/tok/ca.mobileconfig",
+            itms_url: "itms-services://?action=download-manifest&url=https%3A%2F%2F192.168.1.2%3A8443%2Ftok%2Fmanifest.plist",
+            zero_ca: Some(ZeroCaEndpoints {
+                ping_url: "https://ota.claudx.top/v1/ping",
+                itms_url: "itms-services://?action=download-manifest&url=https%3A%2F%2Fota.claudx.top%2Fv1%2Fm%2Fabc%2Fmanifest.plist",
+            }),
+            ca_fingerprint: "AA:BB:CC",
+            lang: LandingLang::En,
+        });
+        assert!(zero_ca_html.contains("Preparing Zero-CA wireless install…"));
+        assert!(zero_ca_html.contains("https://ota.claudx.top/v1/ping"));
+        assert!(zero_ca_html.contains(r#"id="ca-card" class="card hidden""#));
     }
 }

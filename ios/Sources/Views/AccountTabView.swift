@@ -215,6 +215,9 @@ struct AccountTabView: View {
 
     @StateObject private var initialSignIn = AccountSignInController()
     @State private var activeSheet: AccountSheetModal?
+    @State private var reflectorUrlDraft: String = ""
+    @State private var reflectorUrlError: String?
+    @State private var reflectorUrlSaved: Bool = false
 
     var body: some View {
         AdaptiveNavigationContainer {
@@ -240,11 +243,15 @@ struct AccountTabView: View {
                     )
                 }
 
+                otaInstallSection
                 storageAndSecuritySection
                 aboutSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle(L10n.tr("account.nav_title"))
+            .onAppear {
+                reflectorUrlDraft = otaManager.customReflectorUrl
+            }
             .sheet(item: $activeSheet) { modal in
                 switch modal {
                 case .addAccount:
@@ -411,6 +418,84 @@ struct AccountTabView: View {
             Text(L10n.fmt("account.accounts.section", store.accounts.count))
         } footer: {
             Text(L10n.tr("account.accounts.footer"))
+        }
+    }
+
+    private var otaInstallSection: some View {
+        Section {
+            Picker(
+                L10n.tr("account.ota.mode_label"),
+                selection: Binding(
+                    get: { otaManager.installMode },
+                    set: { otaManager.setInstallMode($0) }
+                )
+            ) {
+                Text(L10n.tr("account.ota.mode.automatic"))
+                    .tag(OtaInstallMode.automatic)
+                Text(L10n.tr("account.ota.mode.offline_ca"))
+                    .tag(OtaInstallMode.offlineLocalCa)
+            }
+
+            if otaManager.installMode == .automatic {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.tr("account.ota.reflector_label"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+
+                    HStack(spacing: 8) {
+                        TextField(
+                            OtaInstallManager.defaultReflectorBaseUrl,
+                            text: $reflectorUrlDraft
+                        )
+                        .keyboardType(.URL)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .onChange(of: reflectorUrlDraft) { newValue in
+                            reflectorUrlError = nil
+                            if newValue != otaManager.customReflectorUrl {
+                                reflectorUrlSaved = false
+                            }
+                        }
+
+                        Button(L10n.tr("common.save")) {
+                            let err = otaManager.setCustomReflectorUrl(reflectorUrlDraft)
+                            reflectorUrlError = err
+                            if err == nil {
+                                reflectorUrlDraft = otaManager.customReflectorUrl
+                                reflectorUrlSaved = true
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    if let err = reflectorUrlError {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundColor(.red)
+                    } else if reflectorUrlSaved {
+                        Text(
+                            L10n.fmt(
+                                "account.ota.reflector_saved",
+                                otaManager.effectiveReflectorBaseUrl
+                            )
+                        )
+                        .font(.caption2)
+                        .foregroundColor(.green)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text(L10n.tr("account.ota.section"))
+        } footer: {
+            Text(
+                otaManager.installMode == .automatic
+                    ? L10n.fmt("account.ota.footer_automatic", otaManager.effectiveReflectorBaseUrl)
+                    : L10n.tr("account.ota.footer_offline_ca")
+            )
         }
     }
 

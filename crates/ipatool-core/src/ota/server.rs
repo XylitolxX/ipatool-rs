@@ -12,7 +12,7 @@ use futures_util::stream;
 use http::header::{
     ACCEPT_LANGUAGE, ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, RANGE,
-    VARY,
+    REFERRER_POLICY, VARY,
 };
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
@@ -31,13 +31,26 @@ use crate::error::IpaError;
 use crate::ipa::info::{IpaMetadata, inspect_ipa};
 
 use super::ca::OtaCa;
-use super::landing::{LandingPageParams, detect_landing_lang, render_landing_html};
-use super::manifest::{build_itms_services_url, build_manifest_plist};
+use super::landing::{
+    LandingLang, LandingPageParams, ZeroCaEndpoints, detect_landing_lang, render_landing_html,
+};
+use super::manifest::{
+    DEFAULT_OTA_REFLECTOR_PING_URL, DEFAULT_OTA_REFLECTOR_URL, build_itms_services_url,
+    build_manifest_plist, build_reflector_itms_url, is_reflector_allowed_ipv4,
+    normalize_reflector_base_url,
+};
+use super::mdns_local::{
+    DEFAULT_LOCAL_MDNS_HOST, LocalMdnsRegistration, fallback_local_mdns_host,
+    host_resolves_to_loopback,
+};
 
 const DEFAULT_PREFERRED_PORT: u16 = 8443;
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 /// How long `OtaServer::shutdown` lets open connections finish before dropping them.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound for probing RFC 6761 `ipatool.localhost` synthesis so offline iOS 15–16 routers
+/// can never stall startup waiting on unicast DNS timeouts.
+const LOOPBACK_DNS_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OtaEvent {
@@ -68,6 +81,10 @@ pub struct OtaServerConfig {
     /// When `true`, derives a stable session token from the persistent Root CA fingerprint and
     /// IPA `bundle_id` so iOS `appstored` retries can reconnect after the app is force-killed.
     pub deterministic_token: bool,
+    /// Optional stateless HTTPS manifest reflector base URL for Zero-CA LAN QR installs.
+    /// Defaults to `Some(DEFAULT_OTA_REFLECTOR_URL)`; set to `None` (`--reflector off`) to
+    /// disable external manifest reflection and require local-CA HTTPS on LAN.
+    pub reflector_url: Option<String>,
 }
 
 impl OtaServerConfig {
@@ -79,6 +96,7 @@ impl OtaServerConfig {
             bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: None,
             deterministic_token: false,
+            reflector_url: Some(DEFAULT_OTA_REFLECTOR_URL.to_string()),
         }
     }
 }
@@ -99,6 +117,7 @@ pub struct OtaSessionInfo {
     pub token: String,
     pub landing_url: String,
     pub ca_cert_url: String,
+    pub ca_profile_url: String,
     pub manifest_url: String,
     pub ipa_url: String,
     pub itms_url: String,
@@ -133,7 +152,11 @@ impl OtaServer {
     pub async fn start(
         config: OtaServerConfig,
     ) -> Result<(Self, UnboundedReceiver<OtaEvent>), IpaError> {
-        let metadata = inspect_ipa(&config.ipa_path)?;
+        let reflector_url = config
+            .reflector_url
+            .as_deref()
+            .map(normalize_reflector_base_url)
+            .transpose()?;
 
         let (host, interface, candidates, san_hosts) = match config.host {
             Some(h) if !h.trim().is_empty() => {
@@ -148,6 +171,16 @@ impl OtaServer {
                 };
                 (explicit.clone(), None, cands, vec![explicit])
             }
+            _ if config.bind_ip.is_loopback() => {
+                // Probe RFC 6761 `ipatool.localhost` synthesis with a tight timeout so iOS 17+/macOS
+                // resolves locally in <1ms while iOS 15–16 offline routers never stall startup.
+                let host = if resolves_ipatool_localhost().await {
+                    "ipatool.localhost".to_string()
+                } else {
+                    "localhost".to_string()
+                };
+                (host.clone(), None, Vec::new(), vec![host])
+            }
             _ => {
                 let detected = detect_lan_candidates()?;
                 let primary = &detected[0];
@@ -158,22 +191,47 @@ impl OtaServer {
             }
         };
 
-        let ca = OtaCa::load_or_create(&config.ca_dir)?;
-        let tls_config = ca.build_tls_server_config_for_hosts(&san_hosts)?;
-        let tls_acceptor = TlsAcceptor::from(tls_config);
-
         // An IPv6 literal host is unreachable through the default 0.0.0.0 listener.
         let bind_ip = if host.contains(':') {
             IpAddr::V6(Ipv6Addr::UNSPECIFIED)
         } else {
             config.bind_ip
         };
+        let is_loopback = bind_ip.is_loopback();
+
+        let ipa_path_for_setup = config.ipa_path.clone();
+        let ca_dir = config.ca_dir.clone();
+        let (metadata, tls_config, ca_der, ca_fingerprint) =
+            tokio::task::spawn_blocking(move || -> Result<_, IpaError> {
+                let metadata = inspect_ipa(&ipa_path_for_setup)?;
+                let ca = OtaCa::load_or_create(&ca_dir)?;
+                let mut leaf_sans = san_hosts;
+                if is_loopback {
+                    // Pre-include loopback `.local` & `ipatool.localhost` SANs so lazy iOS 15–16
+                    // offline mDNS activation never needs to re-issue the leaf cert or restart TLS.
+                    for extra in [
+                        DEFAULT_LOCAL_MDNS_HOST.to_string(),
+                        fallback_local_mdns_host(ca.fingerprint_sha256()),
+                        "ipatool.localhost".to_string(),
+                    ] {
+                        if !leaf_sans.iter().any(|s| s == &extra) {
+                            leaf_sans.push(extra);
+                        }
+                    }
+                }
+                let tls_config = ca.build_tls_server_config_for_hosts(&leaf_sans)?;
+                let ca_der = Bytes::from(ca.ca_der().to_vec());
+                let ca_fingerprint = ca.fingerprint_sha256().to_string();
+                Ok((metadata, tls_config, ca_der, ca_fingerprint))
+            })
+            .await
+            .map_err(|e| IpaError::Other(format!("OTA server setup task failed: {e}")))??;
+
+        let tls_acceptor = TlsAcceptor::from(tls_config);
         let (listener, v6_loopback_listener) = bind_listeners(bind_ip, config.port).await?;
         let local_port = listener.local_addr()?.port();
 
         let default_authority = format_authority(&host, local_port);
-        let ca_der = Bytes::from(ca.ca_der().to_vec());
-        let ca_fingerprint = ca.fingerprint_sha256().to_string();
 
         let shared = Arc::new(ServerState {
             host,
@@ -181,8 +239,11 @@ impl OtaServer {
             candidates,
             default_authority,
             local_port,
+            is_loopback,
             ca_der,
             ca_fingerprint,
+            reflector_url,
+            local_mdns: Mutex::new(None),
             next_route_id: AtomicU64::new(1),
             routes: RwLock::new(HashMap::new()),
         });
@@ -253,6 +314,29 @@ impl OtaServer {
         self.shared.routes.read().unwrap().len()
     }
 
+    /// Returns `true` when Zero-CA LAN manifest reflection is enabled on this server.
+    pub fn is_reflector_enabled(&self) -> bool {
+        self.shared.reflector_url.is_some()
+    }
+
+    /// Lazily registers a machine-local `kDNSServiceInterfaceIndexLocalOnly` `.local` record
+    /// (`ipatool-ota.local` / `ota-<8hex>.local`) on this running loopback server without
+    /// restarting listeners or re-issuing the TLS certificate (whose SANs already cover both
+    /// hostnames). Returns the resolved `.local` hostname on success.
+    pub fn ensure_local_mdns(&self) -> Option<String> {
+        if !self.shared.is_loopback {
+            return None;
+        }
+        let mut slot = self.shared.local_mdns.lock().unwrap();
+        if let Some(existing) = slot.as_ref() {
+            return Some(existing.hostname().to_string());
+        }
+        let reg = LocalMdnsRegistration::register(&self.shared.ca_fingerprint)?;
+        let hostname = reg.hostname().to_string();
+        *slot = Some(reg);
+        Some(hostname)
+    }
+
     /// Stops accepting connections and gracefully stops the open ones in the background:
     /// in-flight responses finish and flush, idle keep-alive connections close. Connections
     /// still open after `SHUTDOWN_TIMEOUT` are dropped.
@@ -282,10 +366,35 @@ struct ServerState {
     candidates: Vec<LanCandidate>,
     default_authority: String,
     local_port: u16,
+    is_loopback: bool,
     ca_der: Bytes,
     ca_fingerprint: String,
+    reflector_url: Option<String>,
+    local_mdns: Mutex<Option<LocalMdnsRegistration>>,
     next_route_id: AtomicU64,
     routes: RwLock<HashMap<String, Arc<RouteState>>>,
+}
+
+impl ServerState {
+    fn active_host_and_authority(&self) -> (String, String) {
+        if let Some(reg) = self.local_mdns.lock().unwrap().as_ref() {
+            let host = reg.hostname().to_string();
+            let authority = format_authority(&host, self.local_port);
+            return (host, authority);
+        }
+        (self.host.clone(), self.default_authority.clone())
+    }
+}
+
+async fn resolves_ipatool_localhost() -> bool {
+    tokio::time::timeout(
+        LOOPBACK_DNS_PROBE_TIMEOUT,
+        tokio::task::spawn_blocking(|| host_resolves_to_loopback("ipatool.localhost")),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or(false)
 }
 
 struct RouteState {
@@ -310,9 +419,17 @@ fn register_route_on_state(
         generate_session_token()?
     };
 
-    let authority = &shared.default_authority;
-    let landing_url = format!("http://{authority}/{token}");
-    let ca_cert_url = format!("http://{authority}/{token}/ca.cer");
+    let (effective_host, authority) = shared.active_host_and_authority();
+    // On loopback, Safari CA/profile download does not go through `appstored`'s Code=850 check,
+    // so literal `127.0.0.1` works universally across iOS 15–27+ without any DNS dependency.
+    let http_authority = if shared.is_loopback {
+        format!("127.0.0.1:{}", shared.local_port)
+    } else {
+        authority.clone()
+    };
+    let landing_url = format!("http://{http_authority}/{token}");
+    let ca_cert_url = format!("http://{http_authority}/{token}/ca.cer");
+    let ca_profile_url = format!("http://{http_authority}/{token}/ca.mobileconfig");
     let manifest_url = format!("https://{authority}/{token}/manifest.plist");
     let ipa_url = format!("https://{authority}/{token}/app.ipa");
     let itms_url = build_itms_services_url(&manifest_url);
@@ -323,13 +440,14 @@ fn register_route_on_state(
 
     let info = OtaSessionInfo {
         metadata: metadata.clone(),
-        host: shared.host.clone(),
+        host: effective_host,
         interface: shared.interface.clone(),
         candidates: shared.candidates.clone(),
         port: shared.local_port,
         token: token.clone(),
         landing_url,
         ca_cert_url,
+        ca_profile_url,
         manifest_url,
         ipa_url,
         itms_url,
@@ -490,6 +608,8 @@ async fn run_accept_loop(
     drop(secondary_listener);
     drop(listener);
     let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, graceful.shutdown()).await;
+    // Release any LocalOnly mDNS record immediately once the server stops accepting/serving.
+    *state.local_mdns.lock().unwrap() = None;
     stopped.cancel();
 }
 
@@ -585,12 +705,39 @@ async fn handle_http_request(
             let https_ping_url = format!("https://{authority}/{token}/ping");
             let manifest_url = format!("https://{authority}/{token}/manifest.plist");
             let itms_url = build_itms_services_url(&manifest_url);
-            let ca_cert_rel_path = format!("/{token}/ca.cer");
+            let ca_profile_rel_path = format!("/{token}/ca.mobileconfig");
+            let zero_ca_urls = state.reflector_url.as_deref().and_then(|base| {
+                let (ip, authority_port) = extract_ipv4_and_port_from_authority(&authority)?;
+                if !is_reflector_allowed_ipv4(ip) {
+                    return None;
+                }
+                let target_port = authority_port.unwrap_or(state.local_port);
+                let itms = build_reflector_itms_url(
+                    base,
+                    Some(ip),
+                    target_port,
+                    token,
+                    &route.metadata.bundle_id,
+                    &route.metadata.bundle_version,
+                    &route.metadata.display_name,
+                )
+                .ok()?;
+                let ping = if base == DEFAULT_OTA_REFLECTOR_URL {
+                    DEFAULT_OTA_REFLECTOR_PING_URL.to_string()
+                } else {
+                    format!("{base}/v1/ping")
+                };
+                Some((ping, itms))
+            });
             let html = render_landing_html(&LandingPageParams {
                 meta: &route.metadata,
                 https_ping_url: &https_ping_url,
-                ca_cert_url: &ca_cert_rel_path,
+                ca_profile_url: &ca_profile_rel_path,
                 itms_url: &itms_url,
+                zero_ca: zero_ca_urls.as_ref().map(|(ping, itms)| ZeroCaEndpoints {
+                    ping_url: ping.as_str(),
+                    itms_url: itms.as_str(),
+                }),
                 ca_fingerprint: &state.ca_fingerprint,
                 lang,
             });
@@ -601,6 +748,7 @@ async fn handle_http_request(
                 .header(CONTENT_TYPE, "text/html; charset=utf-8")
                 .header(CONTENT_LENGTH, html_bytes.len())
                 .header(CACHE_CONTROL, "no-store")
+                .header(REFERRER_POLICY, "no-referrer")
                 .header(VARY, "Accept-Language")
                 .body(if is_head {
                     empty_body()
@@ -626,6 +774,39 @@ async fn handle_http_request(
                     empty_body()
                 } else {
                     full_body(state.ca_der.clone())
+                })
+                .unwrap())
+        }
+        (&Method::GET | &Method::HEAD, "/ca.mobileconfig") => {
+            if !is_head {
+                let _ = route.event_tx.send(OtaEvent::CaDownloaded);
+            }
+            let accept_lang = req
+                .headers()
+                .get(ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok());
+            let lang = detect_landing_lang(accept_lang);
+            let Ok(profile_xml) = build_ca_mobileconfig(&state.ca_der, &state.ca_fingerprint, lang)
+            else {
+                return Ok(Response::builder()
+                    .status(StatusCode::INTERNAL_SERVER_ERROR)
+                    .body(empty_body())
+                    .unwrap());
+            };
+            Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "application/x-apple-aspen-config")
+                .header(
+                    CONTENT_DISPOSITION,
+                    "inline; filename=\"ipatool-ota-ca.mobileconfig\"",
+                )
+                .header(CONTENT_LENGTH, profile_xml.len())
+                .header(CACHE_CONTROL, "no-store")
+                .header(VARY, "Accept-Language")
+                .body(if is_head {
+                    empty_body()
+                } else {
+                    full_body(Bytes::from(profile_xml))
                 })
                 .unwrap())
         }
@@ -655,8 +836,20 @@ async fn handle_http_request(
         }
         (&Method::GET | &Method::HEAD, "/manifest.plist") => {
             let _ = route.event_tx.send(OtaEvent::ManifestRequested);
-            let authority = resolve_request_authority(&req, &state);
-            let ipa_url = format!("https://{authority}/{}/app.ipa", route.token);
+            // On loopback, `appstored` and `nsurlsessiond` allow plain HTTP `http://127.0.0.1`
+            // via CFNetwork's `ATSAllowsLocalNetworking` exemption — streaming directly over lo0
+            // avoids TLS/mDNS fragility during background resume across iOS 15–27+.
+            // For local-CA HTTPS `manifest.plist` on LAN, keep `software-package` over HTTPS so
+            // Wi-Fi traffic remains encrypted (Zero-CA mode uses the external reflector instead).
+            let ipa_url = if state.is_loopback {
+                format!(
+                    "http://127.0.0.1:{}/{}/app.ipa",
+                    state.local_port, route.token
+                )
+            } else {
+                let authority = resolve_request_authority(&req, &state);
+                format!("https://{authority}/{}/app.ipa", route.token)
+            };
             let Ok(xml) = build_manifest_plist(&ipa_url, &route.metadata) else {
                 return Ok(Response::builder()
                     .status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -675,14 +868,30 @@ async fn handle_http_request(
                 })
                 .unwrap())
         }
-        (&Method::HEAD, "/app.ipa") => Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header(CONTENT_TYPE, "application/octet-stream")
-            .header(ACCEPT_RANGES, "bytes")
-            .header(CONTENT_LENGTH, route.file_size)
-            .body(empty_body())
-            .unwrap()),
-        (&Method::GET, "/app.ipa") => Ok(serve_ipa_stream(&req, route).await),
+        (&Method::HEAD, "/app.ipa") => {
+            if !is_tls && !state.is_loopback && state.reflector_url.is_none() {
+                return Ok(Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .body(empty_body())
+                    .unwrap());
+            }
+            Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "application/octet-stream")
+                .header(ACCEPT_RANGES, "bytes")
+                .header(CONTENT_LENGTH, route.file_size)
+                .body(empty_body())
+                .unwrap())
+        }
+        (&Method::GET, "/app.ipa") => {
+            if !is_tls && !state.is_loopback && state.reflector_url.is_none() {
+                return Ok(Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .body(empty_body())
+                    .unwrap());
+            }
+            Ok(serve_ipa_stream(&req, route).await)
+        }
         _ => Ok(not_found_response()),
     }
 }
@@ -1152,6 +1361,130 @@ fn deterministic_session_token(ca_fingerprint: &str, bundle_id: &str) -> String 
     out
 }
 
+fn deterministic_uuid(tag: &str, seed: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(tag.as_bytes());
+    hasher.update(b":");
+    hasher.update(seed.as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&hasher.finalize()[..16]);
+    // RFC 4122 version 4 / variant 1 formatting for Apple Configuration Profile UUIDs.
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let u = u128::from_be_bytes(b);
+    format!(
+        "{:08X}-{:04X}-{:04X}-{:04X}-{:012X}",
+        (u >> 96) as u32,
+        (u >> 80) as u16,
+        (u >> 64) as u16,
+        (u >> 48) as u16,
+        u & 0xffff_ffff_ffff
+    )
+}
+
+fn build_ca_mobileconfig(
+    ca_der: &[u8],
+    ca_fingerprint: &str,
+    lang: LandingLang,
+) -> Result<Vec<u8>, IpaError> {
+    let fp_slug: String = ca_fingerprint
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let slug = if fp_slug.is_empty() {
+        "default".to_string()
+    } else {
+        fp_slug
+    };
+
+    let description = match lang {
+        LandingLang::En => {
+            "Installs the on-device Root CA certificate for offline ipatool OTA app installation. After installing this profile, enable full trust in Settings → General → About → Certificate Trust Settings."
+        }
+        LandingLang::Zh => {
+            "安装本机离线 OTA 安装所需的本地根证书。安装此描述文件后，请前往「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任。"
+        }
+    };
+
+    let mut cert_payload = plist::Dictionary::new();
+    cert_payload.insert(
+        "PayloadCertificateFileName".into(),
+        plist::Value::String("ipatool-ota-ca.cer".into()),
+    );
+    cert_payload.insert("PayloadContent".into(), plist::Value::Data(ca_der.to_vec()));
+    cert_payload.insert(
+        "PayloadDescription".into(),
+        plist::Value::String("ipatool Local OTA Root CA".into()),
+    );
+    cert_payload.insert(
+        "PayloadDisplayName".into(),
+        plist::Value::String("ipatool Local OTA Root CA".into()),
+    );
+    cert_payload.insert(
+        "PayloadIdentifier".into(),
+        plist::Value::String(format!("rs.ipatool.ota.ca.cert.{slug}")),
+    );
+    cert_payload.insert(
+        "PayloadType".into(),
+        plist::Value::String("com.apple.security.root".into()),
+    );
+    cert_payload.insert(
+        "PayloadUUID".into(),
+        plist::Value::String(deterministic_uuid("ipatool-ota-ca-cert", ca_fingerprint)),
+    );
+    cert_payload.insert("PayloadVersion".into(), plist::Value::Integer(1.into()));
+
+    let mut profile = plist::Dictionary::new();
+    profile.insert(
+        "PayloadContent".into(),
+        plist::Value::Array(vec![plist::Value::Dictionary(cert_payload)]),
+    );
+    profile.insert(
+        "PayloadDescription".into(),
+        plist::Value::String(description.into()),
+    );
+    profile.insert(
+        "PayloadDisplayName".into(),
+        plist::Value::String("ipatool Local OTA Root CA".into()),
+    );
+    profile.insert(
+        "PayloadIdentifier".into(),
+        plist::Value::String(format!("rs.ipatool.ota.ca.profile.{slug}")),
+    );
+    profile.insert(
+        "PayloadOrganization".into(),
+        plist::Value::String("ipatool-rs".into()),
+    );
+    profile.insert(
+        "PayloadType".into(),
+        plist::Value::String("Configuration".into()),
+    );
+    profile.insert(
+        "PayloadUUID".into(),
+        plist::Value::String(deterministic_uuid("ipatool-ota-ca-profile", ca_fingerprint)),
+    );
+    profile.insert("PayloadVersion".into(), plist::Value::Integer(1.into()));
+
+    let mut xml = Vec::new();
+    plist::to_writer_xml(&mut xml, &plist::Value::Dictionary(profile))
+        .map_err(|e| IpaError::Other(format!("failed to serialize ca.mobileconfig: {e}")))?;
+    Ok(xml)
+}
+
+fn extract_ipv4_and_port_from_authority(authority: &str) -> Option<(Ipv4Addr, Option<u16>)> {
+    if authority.starts_with('[') {
+        return None;
+    }
+    let (host_part, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p.parse::<u16>().ok()?)),
+        None => (authority, None),
+    };
+    Some((host_part.parse::<Ipv4Addr>().ok()?, port))
+}
+
 fn format_authority(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -1223,6 +1556,13 @@ mod tests {
         let plain_client = reqwest::Client::new();
         let landing_resp = plain_client.get(&info.landing_url).send().await.unwrap();
         assert_eq!(landing_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            landing_resp
+                .headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
         let html = landing_resp.text().await.unwrap();
         assert!(html.contains("OTA Test App"));
         assert!(html.contains("com.example.otatest"));
@@ -1239,6 +1579,50 @@ mod tests {
             .unwrap();
         assert!(zh_landing.contains(r#"<html lang="zh-CN" data-lang="zh">"#));
 
+        // RFC 1918 LAN Host enables Zero-CA reflector (preserving external mapped port from Host);
+        // Tailscale CGNAT Host stays Local CA HTTPS.
+        let lan_landing = plain_client
+            .get(&info.landing_url)
+            .header("Host", "192.168.0.108:9443")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(lan_landing.contains("https://ota.claudx.top/v1/ping"));
+        assert!(lan_landing.contains("ota.claudx.top%2Fv1%2Fm%2F"));
+        let b64_start = lan_landing
+            .find("ota.claudx.top%2Fv1%2Fm%2F")
+            .expect("encoded reflector manifest URL")
+            + "ota.claudx.top%2Fv1%2Fm%2F".len();
+        let b64_end = lan_landing[b64_start..]
+            .find("%2Fmanifest.plist")
+            .expect("manifest.plist suffix")
+            + b64_start;
+        let decoded_lan_payload: serde_json::Value = serde_json::from_slice(
+            &base64::Engine::decode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                &lan_landing[b64_start..b64_end],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(decoded_lan_payload["h"], "192.168.0.108");
+        assert_eq!(decoded_lan_payload["p"], 9443);
+
+        let tailscale_landing = plain_client
+            .get(&info.landing_url)
+            .header("Host", format!("100.81.157.17:{}", info.port))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!tailscale_landing.contains("https://ota.claudx.top/v1/ping"));
+        assert!(tailscale_landing.contains("Checking local HTTPS certificate trust…"));
+
         let ca_resp = plain_client.get(&info.ca_cert_url).send().await.unwrap();
         assert_eq!(ca_resp.status(), reqwest::StatusCode::OK);
         assert_eq!(
@@ -1249,6 +1633,40 @@ mod tests {
             Some("application/x-x509-ca-cert")
         );
         let ca_der = ca_resp.bytes().await.unwrap();
+
+        // Plain HTTP .mobileconfig profile embeds the exact same Root CA DER with localized metadata.
+        let profile_resp = plain_client
+            .get(&info.ca_profile_url)
+            .header("Accept-Language", "zh-CN")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(profile_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            profile_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/x-apple-aspen-config")
+        );
+        let profile_bytes = profile_resp.bytes().await.unwrap();
+        let profile_dict: plist::Dictionary = plist::from_bytes(&profile_bytes).unwrap();
+        assert_eq!(
+            profile_dict.get("PayloadType").and_then(|v| v.as_string()),
+            Some("Configuration")
+        );
+        let profile_items = profile_dict
+            .get("PayloadContent")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        assert_eq!(profile_items.len(), 1);
+        assert_eq!(
+            profile_items[0]
+                .as_dictionary()
+                .and_then(|d| d.get("PayloadContent"))
+                .and_then(|v| v.as_data()),
+            Some(ca_der.as_ref())
+        );
 
         // Wrong token must 404
         let bad_resp = plain_client
@@ -1271,12 +1689,25 @@ mod tests {
         assert_eq!(ping_resp.status(), reqwest::StatusCode::OK);
         assert_eq!(ping_resp.text().await.unwrap(), "ok");
 
-        // HTTPS manifest.plist
+        // HTTPS manifest.plist (on loopback, software-package uses plain http://127.0.0.1)
         let manifest_resp = tls_client.get(&info.manifest_url).send().await.unwrap();
         assert_eq!(manifest_resp.status(), reqwest::StatusCode::OK);
         let manifest_bytes = manifest_resp.bytes().await.unwrap();
         let manifest_dict: plist::Dictionary = plist::from_bytes(&manifest_bytes).unwrap();
         assert!(manifest_dict.contains_key("items"));
+        let manifest_ipa_url = manifest_dict["items"].as_array().unwrap()[0]
+            .as_dictionary()
+            .unwrap()["assets"]
+            .as_array()
+            .unwrap()[0]
+            .as_dictionary()
+            .unwrap()["url"]
+            .as_string()
+            .unwrap();
+        assert_eq!(
+            manifest_ipa_url,
+            format!("http://127.0.0.1:{}/{}/app.ipa", info.port, info.token)
+        );
 
         // HTTPS HEAD /app.ipa
         let head_resp = tls_client.head(&info.ipa_url).send().await.unwrap();
@@ -1359,7 +1790,20 @@ mod tests {
         cfg2.bind_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         cfg2.port = Some(0);
         cfg2.deterministic_token = true;
+        cfg2.reflector_url = None;
         let (server2, mut rx2) = OtaServer::start(cfg2).await.unwrap();
+        assert!(!server2.is_reflector_enabled());
+        let off_lan_landing = plain_client
+            .get(&server2.info().landing_url)
+            .header("Host", format!("192.168.0.108:{}", server2.info().port))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!off_lan_landing.contains("https://ota.claudx.top/v1/ping"));
+        assert!(off_lan_landing.contains("Checking local HTTPS certificate trust…"));
         let closed_resume_range = format!("bytes=4096-{}", expected_ipa_bytes.len() - 1);
         let resume_resp = tls_client
             .get(&server2.info().ipa_url)

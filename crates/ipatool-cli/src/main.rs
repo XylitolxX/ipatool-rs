@@ -120,6 +120,9 @@ enum Commands {
         /// TCP port to listen on (defaults to 8443, falling back to an available OS port)
         #[arg(short, long)]
         port: Option<u16>,
+        /// Stateless HTTPS manifest reflector URL for Zero-CA LAN install (pass `off` for local-CA HTTPS only)
+        #[arg(long, value_name = "URL|off", env = "IPATOOL_OTA_REFLECTOR")]
+        reflector: Option<String>,
         /// Exit automatically after the first completed IPA transfer
         #[arg(long)]
         once: bool,
@@ -269,12 +272,14 @@ async fn main() -> Result<()> {
             ipa,
             host,
             port,
+            reflector,
             once,
         } => {
             return commands::install::install(
                 ipa,
                 host,
                 port,
+                reflector,
                 once,
                 cli.non_interactive,
                 cli.format,

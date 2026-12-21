@@ -3183,7 +3183,21 @@ fn spawn_ota_install(app: &mut App_, ipa_path: PathBuf) {
     let tx = app.action_tx.clone();
 
     tokio::spawn(async move {
-        let cfg = ipatool_core::ota::OtaServerConfig::new(ipa_path, ca_dir);
+        let mut cfg = ipatool_core::ota::OtaServerConfig::new(ipa_path, ca_dir);
+        if let Ok(raw) = std::env::var("IPATOOL_OTA_REFLECTOR")
+            && !raw.trim().is_empty()
+        {
+            match ipatool_core::ota::parse_reflector_setting(&raw) {
+                Ok(parsed) => cfg.reflector_url = parsed,
+                Err(e) => {
+                    tx.send(Action::OtaError(format!(
+                        "invalid IPATOOL_OTA_REFLECTOR: {e}"
+                    )))
+                    .ok();
+                    return;
+                }
+            }
+        }
         match ipatool_core::ota::OtaServer::start(cfg).await {
             Ok((server, mut event_rx)) => match ota::OtaUiState::new(server) {
                 Ok(state) => {
