@@ -1,3 +1,4 @@
+mod diagnostics;
 pub mod error;
 mod records;
 pub mod types;
@@ -21,7 +22,8 @@ use ipatool_core::fs_util;
 use ipatool_core::guid::{MachineIdentity, generate_machine_identity_in};
 use ipatool_core::ipa::info::inspect_ipa;
 use ipatool_core::ipa::patch::{
-    decrypted_stage_path, mac_dp_info, open_pkg_decrypter, prepare_staged_package_with_progress,
+    decrypted_stage_path, mac_dp_info, open_pkg_decrypter_cancellable,
+    prepare_staged_package_with_progress,
 };
 use ipatool_core::model::storefront::STOREFRONTS;
 use ipatool_core::model::{Account, AccountId, PackageFormat, Platform, ProfileAlias};
@@ -51,6 +53,25 @@ pub fn default_ota_reflector_url() -> String {
 #[uniffi::export]
 pub fn normalize_ota_reflector_url(raw_url: String) -> Result<String, FfiError> {
     normalize_reflector_base_url(&raw_url).map_err(FfiError::from)
+}
+
+/// Returns recent redacted diagnostic log lines captured from Rust `tracing` events.
+#[uniffi::export]
+pub fn recent_core_logs() -> Vec<String> {
+    diagnostics::recent_logs()
+}
+
+/// Clears the in-memory Rust diagnostic log ring buffer.
+#[uniffi::export]
+pub fn clear_core_logs() {
+    diagnostics::clear_logs();
+}
+
+/// Redacts sensitive credentials, signed URL queries, account paths, and email addresses
+/// from diagnostic text using the shared Rust redactor.
+#[uniffi::export]
+pub fn redact_diagnostic_text(text: String) -> String {
+    diagnostics::redact_sensitive_text(&text)
 }
 
 const PENDING_SAP_TTL: Duration = Duration::from_secs(300);
@@ -186,6 +207,7 @@ impl IpatoolCore {
         data_dir_override: Option<String>,
         cache_dir_override: Option<String>,
     ) -> Result<Arc<Self>, FfiError> {
+        diagnostics::install_diagnostic_logger();
         let data_dir_override = data_dir_override
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
@@ -243,7 +265,8 @@ impl IpatoolCore {
                 }
                 Err(err) => {
                     tracing::warn!(
-                        "failed to load stored active account {initial_id} on startup: {err}"
+                        dsid = %initial_id,
+                        "failed to load stored active account on startup: {err}"
                     );
                 }
             }
@@ -363,8 +386,8 @@ impl IpatoolCore {
                     }
                     Err(err) => {
                         tracing::warn!(
-                            "failed to prepare fallback account {} after removal: {err}",
-                            next_meta.id
+                            dsid = %next_meta.id,
+                            "failed to prepare fallback account after removal: {err}"
                         );
                         *self.active_account_id.write().unwrap() = None;
                     }
@@ -954,62 +977,111 @@ impl IpatoolCore {
             let refresh_session = Arc::clone(&session);
             let refresh_ver = pinned_ver.clone();
 
-            let stream_res = download_file_resumable(
-                session.client.http(),
-                &item.url,
-                &partial_path,
-                &policy,
-                &token,
-                || {
-                    let core = Arc::clone(&refresh_core);
-                    let sess = Arc::clone(&refresh_session);
-                    let ver = refresh_ver.clone();
-                    async move {
-                        core.refresh_download_url(&sess, app_id, ver.as_deref(), core_platform)
-                            .await
-                    }
-                },
-                |event| {
-                    let Some(cb) = progress.as_deref() else {
-                        return;
-                    };
-                    match event {
-                        DownloadStreamEvent::Progress {
-                            received_bytes,
-                            total_bytes,
-                            bytes_per_sec,
-                            ..
-                        } => {
-                            cb.on_progress(FfiDownloadStage::Downloading {
+            let is_encrypted_pkg =
+                core_pkg_format == PackageFormat::Pkg && mac_dp_info(&item.sinfs).is_some();
+            let agent_cancel = token.child_token();
+            let agent_ready = Arc::new(std::sync::atomic::AtomicBool::new(!is_encrypted_pkg));
+            let agent_ready_dl = Arc::clone(&agent_ready);
+            let progress_dl = progress.clone();
+            let agent_cancel_dl = agent_cancel.clone();
+
+            // Overlap StoreAgent VM boot with downloading the encrypted macOS `.pkg`
+            // (matching the CLI), so the FairPlay decrypter is already warming up
+            // while bytes stream over the network.
+            let download_fut = async {
+                let res = download_file_resumable(
+                    session.client.http(),
+                    &item.url,
+                    &partial_path,
+                    &policy,
+                    &token,
+                    || {
+                        let core = Arc::clone(&refresh_core);
+                        let sess = Arc::clone(&refresh_session);
+                        let ver = refresh_ver.clone();
+                        async move {
+                            core.refresh_download_url(&sess, app_id, ver.as_deref(), core_platform)
+                                .await
+                        }
+                    },
+                    |event| {
+                        let Some(cb) = progress_dl.as_deref() else {
+                            return;
+                        };
+                        match event {
+                            DownloadStreamEvent::Progress {
                                 received_bytes,
                                 total_bytes,
                                 bytes_per_sec,
-                            });
-                        }
-                        DownloadStreamEvent::Retrying {
-                            attempt,
-                            max_retries,
-                            received_bytes,
-                            total_bytes,
-                            reason,
-                        } => {
-                            cb.on_progress(FfiDownloadStage::Retrying {
+                                ..
+                            } => {
+                                cb.on_progress(FfiDownloadStage::Downloading {
+                                    received_bytes,
+                                    total_bytes,
+                                    bytes_per_sec,
+                                });
+                            }
+                            DownloadStreamEvent::Retrying {
                                 attempt,
                                 max_retries,
                                 received_bytes,
                                 total_bytes,
                                 reason,
-                            });
+                            } => {
+                                cb.on_progress(FfiDownloadStage::Retrying {
+                                    attempt,
+                                    max_retries,
+                                    received_bytes,
+                                    total_bytes,
+                                    reason,
+                                });
+                            }
                         }
+                    },
+                )
+                .await;
+
+                if res.is_err() {
+                    agent_cancel_dl.cancel();
+                } else if is_encrypted_pkg
+                    && !agent_ready_dl.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some(cb) = &progress_dl
+                {
+                    cb.on_progress(FfiDownloadStage::Decrypting {
+                        processed_bytes: 0,
+                        total_bytes: 0,
+                    });
+                }
+                res
+            };
+
+            let pkg_agent_fut = async {
+                let res = if is_encrypted_pkg {
+                    match agent_cancel
+                        .run_until_cancelled(open_pkg_decrypter_cancellable(
+                            &session.client,
+                            &item,
+                            agent_cancel.clone(),
+                        ))
+                        .await
+                    {
+                        Some(Ok(agent)) => Ok(agent),
+                        Some(Err(err)) => Err(FfiError::from(err)),
+                        None => Err(FfiError::Cancelled),
                     }
-                },
-            )
-            .await;
+                } else {
+                    Ok(None)
+                };
+                agent_ready.store(true, std::sync::atomic::Ordering::Release);
+                res
+            };
+
+            let (stream_res, pkg_agent_res) = tokio::join!(download_fut, pkg_agent_fut);
 
             // Preserve `partial_path` on disk across network failures AND cancellations so tapping
             // "Resume" picks up from the exact byte offset already flushed!
-            match stream_res {
-                Ok(_) => {}
+            let downloaded_bytes = match stream_res {
+                Ok(size) => size,
                 Err(DownloadTransferError::Cancelled) => return Err(FfiError::Cancelled),
                 Err(DownloadTransferError::Exhausted {
                     attempts,
@@ -1025,34 +1097,24 @@ impl IpatoolCore {
                 Err(DownloadTransferError::Fatal(client_err)) => {
                     return Err(FfiError::from(client_err));
                 }
-            }
+            };
 
             if token.is_cancelled() {
                 return Err(FfiError::Cancelled);
             }
 
-            let is_encrypted_pkg =
-                core_pkg_format == PackageFormat::Pkg && mac_dp_info(&item.sinfs).is_some();
+            let pkg_agent = pkg_agent_res?;
 
             if let Some(cb) = &progress {
                 if is_encrypted_pkg {
                     cb.on_progress(FfiDownloadStage::Decrypting {
                         processed_bytes: 0,
-                        total_bytes: 0,
+                        total_bytes: downloaded_bytes.max(1),
                     });
                 } else {
                     cb.on_progress(FfiDownloadStage::Patching);
                 }
             }
-
-            let pkg_agent = if is_encrypted_pkg {
-                token
-                    .run_until_cancelled(open_pkg_decrypter(&session.client, &item))
-                    .await
-                    .ok_or(FfiError::Cancelled)??
-            } else {
-                None
-            };
 
             let part_for_patch = partial_path.clone();
             let email_for_patch = account.email.clone();
@@ -1628,8 +1690,10 @@ fn build_apple_client(
         Err(err) if cookie_path.is_some_and(Path::exists) => {
             if let Some(p) = cookie_path {
                 tracing::warn!(
-                    "failed to load cookie jar at {}, resetting to empty jar: {err}",
-                    p.display()
+                    "failed to load cookie jar ({}), resetting to empty jar: {err}",
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("cookies.json")
                 );
                 let _ = std::fs::remove_file(p);
             }

@@ -19,7 +19,10 @@ pub mod windows;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
 
 #[cfg(all(feature = "unicorn-dlopen", not(feature = "unicorn-tci")))]
 use libloading::Library;
@@ -29,8 +32,22 @@ use crate::error::ClientError;
 
 const ARCH_X86: c_int = 4;
 const MODE_64: c_int = 8;
+/// `UC_PROT_READ`.
+pub const PROT_READ: u32 = 1;
+/// `UC_PROT_WRITE`.
+pub const PROT_WRITE: u32 = 2;
+/// `UC_PROT_EXEC`.
+pub const PROT_EXEC: u32 = 4;
+/// `UC_PROT_READ | UC_PROT_WRITE` — non-executable data, stack, heap, and scratch.
+///
+/// Avoiding `UC_PROT_EXEC` on writable data pages lets Unicorn clear `TLB_NOTDIRTY`
+/// after the first write instead of running `notdirty_write` + TB page invalidation
+/// on every single guest store.
+pub const PROT_RW: u32 = PROT_READ | PROT_WRITE;
+/// `UC_PROT_READ | UC_PROT_EXEC` — non-writable code and stub pages.
+pub const PROT_RX: u32 = PROT_READ | PROT_EXEC;
 /// `UC_PROT_READ | UC_PROT_WRITE | UC_PROT_EXEC`.
-const PROT_ALL: u32 = 7;
+pub const PROT_ALL: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
 /// `UC_HOOK_CODE`.
 const HOOK_CODE: c_int = 1 << 2;
 
@@ -146,8 +163,12 @@ pub struct Guest<'a> {
 
 impl Guest<'_> {
     pub fn mem_map(&self, address: u64, size: u64) -> Result<(), ClientError> {
+        self.mem_map_prot(address, size, PROT_ALL)
+    }
+
+    pub fn mem_map_prot(&self, address: u64, size: u64, perms: u32) -> Result<(), ClientError> {
         // SAFETY: `handle` is a live engine created by `uc_open`.
-        self.check(unsafe { (self.api.mem_map)(self.handle, address, size as usize, PROT_ALL) })
+        self.check(unsafe { (self.api.mem_map)(self.handle, address, size as usize, perms) })
     }
 
     pub fn mem_unmap(&self, address: u64, size: u64) -> Result<(), ClientError> {
@@ -481,6 +502,24 @@ impl Engine {
         timeout: Duration,
         instruction_limit: usize,
     ) -> Result<(), ClientError> {
+        self.start_cancellable(begin, end, timeout, instruction_limit, None)
+    }
+
+    /// Runs from `begin` until `end` is reached, the limits are hit, a hook stops
+    /// execution, or `cancel` is triggered (which issues `uc_emu_stop` from an async
+    /// watcher while holding a liveness lock so `self` cannot be dropped mid-call).
+    pub fn start_cancellable(
+        &mut self,
+        begin: u64,
+        end: u64,
+        timeout: Duration,
+        instruction_limit: usize,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(), ClientError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(ClientError::Sap("guest execution cancelled".into()));
+        }
+
         // A zero timeout means "no limit" to Unicorn, which is not what a
         // caller passing a duration intends.
         let microseconds = u64::try_from(timeout.as_micros())
@@ -489,16 +528,78 @@ impl Engine {
 
         self.clear_faults();
 
+        struct StopState {
+            active: Mutex<bool>,
+            handle: usize,
+            emu_stop: unsafe extern "C" fn(Handle) -> c_int,
+        }
+
+        struct StopGuard {
+            state: Arc<StopState>,
+            watcher: Option<tokio::task::JoinHandle<()>>,
+        }
+
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                {
+                    let mut active = self.state.active.lock().unwrap();
+                    *active = false;
+                }
+                if let Some(watcher) = self.watcher.take() {
+                    watcher.abort();
+                }
+            }
+        }
+
+        let _stop_guard = cancel.and_then(|token| {
+            let rt = tokio::runtime::Handle::try_current().ok()?;
+            let state = Arc::new(StopState {
+                active: Mutex::new(true),
+                handle: self.handle as usize,
+                emu_stop: self.api.emu_stop,
+            });
+            let state_for_watcher = Arc::clone(&state);
+            let token_for_watcher = token.clone();
+            let watcher = rt.spawn(async move {
+                token_for_watcher.cancelled().await;
+                loop {
+                    {
+                        let active = state_for_watcher.active.lock().unwrap();
+                        if !*active {
+                            break;
+                        }
+                        // SAFETY: `active` remains true until `emu_start` returns on the
+                        // blocking thread and `StopGuard::drop` acquires this lock, so
+                        // `Engine` (including `handle`, `api`, and any loaded library) is
+                        // guaranteed alive for the entire `uc_emu_stop` call.
+                        unsafe {
+                            (state_for_watcher.emu_stop)(state_for_watcher.handle as Handle);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            });
+            Some(StopGuard {
+                state,
+                watcher: Some(watcher),
+            })
+        });
+
         // SAFETY: `handle` is a live engine; hook callbacks re-enter through
         // the trampoline while this runs.
         let code = unsafe {
             (self.api.emu_start)(self.handle, begin, end, microseconds, instruction_limit)
         };
+        drop(_stop_guard);
 
         // A fault raised inside a hook is the real cause; report it in
         // preference to the "stopped early" status Unicorn returns.
         if let Some(fault) = self.take_fault() {
             return Err(fault);
+        }
+
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(ClientError::Sap("guest execution cancelled".into()));
         }
 
         self.guest().check(code)

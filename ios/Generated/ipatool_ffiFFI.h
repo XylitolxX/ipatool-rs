@@ -511,6 +511,12 @@ RustBuffer uniffi_ipatool_ffi_fn_method_ffiotaserverhandle_remote_itms_url_for(u
 uint64_t uniffi_ipatool_ffi_fn_method_ffiotaserverhandle_shutdown(uint64_t ptr
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_CLEAR_CORE_LOGS
+#define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_CLEAR_CORE_LOGS
+void uniffi_ipatool_ffi_fn_func_clear_core_logs(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_DEFAULT_OTA_REFLECTOR_URL
 #define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_DEFAULT_OTA_REFLECTOR_URL
 RustBuffer uniffi_ipatool_ffi_fn_func_default_ota_reflector_url(RustCallStatus *_Nonnull out_status
@@ -520,6 +526,17 @@ RustBuffer uniffi_ipatool_ffi_fn_func_default_ota_reflector_url(RustCallStatus *
 #ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_NORMALIZE_OTA_REFLECTOR_URL
 #define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_NORMALIZE_OTA_REFLECTOR_URL
 RustBuffer uniffi_ipatool_ffi_fn_func_normalize_ota_reflector_url(RustBuffer raw_url, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_RECENT_CORE_LOGS
+#define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_RECENT_CORE_LOGS
+RustBuffer uniffi_ipatool_ffi_fn_func_recent_core_logs(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_REDACT_DIAGNOSTIC_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_FN_FUNC_REDACT_DIAGNOSTIC_TEXT
+RustBuffer uniffi_ipatool_ffi_fn_func_redact_diagnostic_text(RustBuffer text, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_IPATOOL_FFI_RUSTBUFFER_ALLOC
@@ -782,6 +799,12 @@ void ffi_ipatool_ffi_rust_future_free_void(uint64_t handle
 void ffi_ipatool_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_CLEAR_CORE_LOGS
+#define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_CLEAR_CORE_LOGS
+uint16_t uniffi_ipatool_ffi_checksum_func_clear_core_logs(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_DEFAULT_OTA_REFLECTOR_URL
 #define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_DEFAULT_OTA_REFLECTOR_URL
 uint16_t uniffi_ipatool_ffi_checksum_func_default_ota_reflector_url(void
@@ -791,6 +814,18 @@ uint16_t uniffi_ipatool_ffi_checksum_func_default_ota_reflector_url(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_NORMALIZE_OTA_REFLECTOR_URL
 #define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_NORMALIZE_OTA_REFLECTOR_URL
 uint16_t uniffi_ipatool_ffi_checksum_func_normalize_ota_reflector_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_RECENT_CORE_LOGS
+#define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_RECENT_CORE_LOGS
+uint16_t uniffi_ipatool_ffi_checksum_func_recent_core_logs(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_REDACT_DIAGNOSTIC_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_IPATOOL_FFI_CHECKSUM_FUNC_REDACT_DIAGNOSTIC_TEXT
+uint16_t uniffi_ipatool_ffi_checksum_func_redact_diagnostic_text(void
     
 );
 #endif

@@ -1,13 +1,51 @@
 import SwiftUI
+import UIKit
 
 struct RootTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var updateChecker: AppUpdateChecker
     @EnvironmentObject private var otaManager: OtaInstallManager
+
+    #if DEBUG
+    private let fixtureScene: UiFixtureScene?
+
+    init(fixtureScene: UiFixtureScene? = nil) {
+        self.fixtureScene = fixtureScene
+    }
+    #else
+    init() {}
+    #endif
+
+    @ViewBuilder
+    private var searchTabContent: some View {
+        #if DEBUG
+        switch fixtureScene {
+        case .searchResults, .toastBanner, .updateToast:
+            SearchTabView(
+                fixtureQuery: "Telegram",
+                fixtureResults: UiFixtureData.searchApps,
+                fixtureHasSearched: true
+            )
+        case .searchError:
+            SearchTabView(
+                fixtureQuery: "Telegram",
+                fixtureErrorMessage: "Network timeout while contacting Apple App Store search endpoint (mzstatic.com).",
+                fixtureHasSearched: true
+            )
+        case .storefrontSheet:
+            SearchTabView(fixtureShowStorefrontPicker: true)
+        default:
+            SearchTabView()
+        }
+        #else
+        SearchTabView()
+        #endif
+    }
 
     var body: some View {
         TabView(selection: $store.selectedTab) {
-            SearchTabView()
+            searchTabContent
                 .tabItem {
                     Label(L10n.tr("tab.search"), systemImage: "magnifyingglass")
                 }
@@ -15,13 +53,13 @@ struct RootTabView: View {
 
             LibraryTabView()
                 .tabItem {
-                    Label(L10n.tr("tab.library"), systemImage: "books.vertical.fill")
+                    Label(L10n.tr("tab.library"), systemImage: "books.vertical")
                 }
                 .tag(RootTab.library)
 
             DownloadsTabView()
                 .tabItem {
-                    Label(L10n.tr("tab.downloads"), systemImage: "arrow.down.circle.fill")
+                    Label(L10n.tr("tab.downloads"), systemImage: "arrow.down.circle")
                 }
                 .badge(downloads.activeDownloads.count)
                 .tag(RootTab.downloads)
@@ -30,6 +68,7 @@ struct RootTabView: View {
                 .tabItem {
                     Label(L10n.tr("tab.account"), systemImage: "person.crop.circle")
                 }
+                .badge(updateChecker.hasUnseenUpdate ? L10n.tr("tab.account.update_badge") : nil)
                 .tag(RootTab.account)
         }
         .overlay(alignment: .top) {
@@ -59,30 +98,87 @@ struct RootTabView: View {
 
 private struct ToastBannerOverlay: View {
     @ObservedObject var toast: ToastBannerState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var topOffset: CGFloat {
+        // Only iPadOS 18+/26+ places the floating TabBar along the top edge.
+        // iPhone Duo unfolded also reports `.regular` horizontal size class, but keeps its
+        // floating TabBar on the right vertical rail, leaving the top navigation bar clear.
+        if UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular {
+            if #available(iOS 18.0, *) {
+                return 54
+            }
+            return 12
+        }
+        return horizontalSizeClass == .regular ? 10 : 8
+    }
 
     var body: some View {
         if let message = toast.message {
-            HStack(spacing: 8) {
-                Image(systemName: toast.systemImage)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.accentColor)
-                Text(message)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            if toast.isInteractive {
+                HStack(spacing: 8) {
+                    Button {
+                        toast.triggerAction()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: toast.systemImage)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundColor(.accentColor)
+                            Text(message)
+                                .font(.footnote.weight(.medium))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            if let actionLabel = toast.actionLabel {
+                                Text(actionLabel)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.accentColor, in: Capsule())
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        toast.dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("common.close"))
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.vertical, 7)
+                .adaptiveToastSurface(interactive: true)
+                .padding(.horizontal, 16)
+                .padding(.top, topOffset)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: toast.systemImage)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.accentColor)
+                    Text(message)
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .adaptiveToastSurface()
+                .padding(.horizontal, 16)
+                .padding(.top, topOffset)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .transition(.move(edge: .top).combined(with: .opacity))
-            .allowsHitTesting(false)
         }
     }
 }

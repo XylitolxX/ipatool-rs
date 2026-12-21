@@ -124,13 +124,13 @@ impl Machine {
         {
             let guest = engine.guest();
 
-            for (address, size) in [
-                (RETURN_ADDRESS, PAGE_SIZE),
-                (SCRATCH_BASE, SCRATCH_SIZE),
-                (shims::HEAP_BASE, shims::HEAP_SIZE),
-                (STACK_BASE, STACK_SIZE),
+            for (address, size, perms) in [
+                (RETURN_ADDRESS, PAGE_SIZE, unicorn::PROT_RX),
+                (SCRATCH_BASE, SCRATCH_SIZE, unicorn::PROT_RW),
+                (shims::HEAP_BASE, shims::HEAP_SIZE, unicorn::PROT_RW),
+                (STACK_BASE, STACK_SIZE, unicorn::PROT_RW),
             ] {
-                guest.mem_map(address, size)?;
+                guest.mem_map_prot(address, size, perms)?;
             }
 
             guest.mem_write(RETURN_ADDRESS, &[HLT])?;
@@ -508,6 +508,10 @@ pub(super) fn hardware_block(hardware_id: &[u8]) -> Result<[u8; 24], ClientError
 impl macho::Memory for Guest<'_> {
     fn map(&self, address: u64, size: u64) -> Result<(), ClientError> {
         unicorn::Guest::mem_map(self, address, size)
+    }
+
+    fn map_with_perms(&self, address: u64, size: u64, perms: u32) -> Result<(), ClientError> {
+        unicorn::Guest::mem_map_prot(self, address, size, perms)
     }
 
     fn write(&self, address: u64, data: &[u8]) -> Result<(), ClientError> {

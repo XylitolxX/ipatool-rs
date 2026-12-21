@@ -455,7 +455,7 @@ async fn send_commerce_download_request(
         .map_err(|e| ClientError::UnexpectedResponse(format!("plist serialize: {e}")))?;
 
     tracing::debug!(
-        %url,
+        url = url.split('?').next().unwrap_or(url),
         dsid = %account.directory_services_id,
         store_front = %account.store_front,
         token_len = account.password_token.len(),
@@ -1223,7 +1223,7 @@ where
                     policy,
                     partial_path,
                     known_total,
-                    format!("connection error: {err}"),
+                    format!("connection error: {}", err.without_url()),
                     cancel,
                     &mut on_event,
                 )
@@ -1515,7 +1515,7 @@ where
                     }
                 }
                 Ok(Some(Err(err))) => {
-                    stream_interruption = Some(format!("stream read error: {err}"));
+                    stream_interruption = Some(format!("stream read error: {}", err.without_url()));
                     break;
                 }
                 Err(_) => {

@@ -3,6 +3,10 @@
 # Produces a zero-JIT (W^X / App Sandbox compliant) libunicorn.a for ipatool-core's
 # `unicorn-tci` feature.
 #
+# `--sim` builds the TCI archive for the iOS Simulator (default output
+# `.cache/unicorn-tci-ios-sim`), matching `ios/project.yml` and `build.rs`:
+#   ./scripts/build-unicorn-tci-ios.sh --sim
+#
 # `--host` builds the same TCI archive for the macOS host instead (default output
 # `.cache/unicorn-tci-host`), so `cargo test --features unicorn-tci` can exercise it:
 #   UNICORN_TCI_LIB_DIR=.cache/unicorn-tci-host \
@@ -12,6 +16,7 @@ set -euo pipefail
 
 PREPARE_ONLY=0
 HOST_BUILD=0
+SIM_BUILD=0
 for arg in "$@"; do
     case "$arg" in
         --prepare-only)
@@ -20,12 +25,20 @@ for arg in "$@"; do
         --host)
             HOST_BUILD=1
             ;;
+        --sim)
+            SIM_BUILD=1
+            ;;
         *)
-            echo "error: unknown argument '$arg' (supported: --prepare-only, --host)" >&2
+            echo "error: unknown argument '$arg' (supported: --prepare-only, --host, --sim)" >&2
             exit 1
             ;;
     esac
 done
+
+if [[ "$HOST_BUILD" -eq 1 && "$SIM_BUILD" -eq 1 ]]; then
+    echo "error: --host and --sim are mutually exclusive" >&2
+    exit 1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -48,6 +61,14 @@ if [[ "$HOST_BUILD" -eq 1 ]]; then
     export MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
     # Not `UNICORN_TCI_LIB_DIR`: that names the iOS archive, which this must not overwrite.
     DEFAULT_OUT_DIR="$REPO_ROOT/.cache/unicorn-tci-host"
+elif [[ "$SIM_BUILD" -eq 1 ]]; then
+    SYSTEM_NAME="iOS"
+    SDK="${IOS_SDK:-iphonesimulator}"
+    ARCH="${IOS_ARCH:-arm64}"
+    DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-15.0}"
+    unset MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET SDKROOT
+    export IPHONESIMULATOR_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
+    DEFAULT_OUT_DIR="$REPO_ROOT/.cache/unicorn-tci-ios-sim"
 else
     SYSTEM_NAME="iOS"
     SDK="${IOS_SDK:-iphoneos}"

@@ -23,10 +23,16 @@ fn main() {
     } else {
         // Check workspace default output directory from `scripts/build-unicorn-tci-ios.sh`
         let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let is_ios_sim = env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim");
+        let default_subdir = if is_ios_sim {
+            "unicorn-tci-ios-sim"
+        } else {
+            "unicorn-tci-ios"
+        };
         let workspace_default = manifest_dir
             .parent()
             .and_then(|p| p.parent())
-            .map(|root| root.join(".cache").join("unicorn-tci-ios"));
+            .map(|root| root.join(".cache").join(default_subdir));
         match workspace_default {
             Some(dir) if target_os == "ios" && dir.join("libunicorn.a").is_file() => Some(dir),
             _ => None,

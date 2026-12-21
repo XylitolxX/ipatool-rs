@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SearchTabView: View {
     @EnvironmentObject private var store: AppStoreModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var query: String = ""
     @State private var results: [FfiApp] = []
@@ -11,109 +12,167 @@ struct SearchTabView: View {
     @State private var showStorefrontPicker: Bool = false
     @State private var searchTask: Task<Void, Never>?
 
+    init() {}
+
+    #if DEBUG
+    init(
+        fixtureQuery: String = "",
+        fixtureResults: [FfiApp] = [],
+        fixtureErrorMessage: String? = nil,
+        fixtureHasSearched: Bool = false,
+        fixtureShowStorefrontPicker: Bool = false
+    ) {
+        _query = State(initialValue: fixtureQuery)
+        _results = State(initialValue: fixtureResults)
+        _errorMessage = State(initialValue: fixtureErrorMessage)
+        _hasSearched = State(initialValue: fixtureHasSearched)
+        _showStorefrontPicker = State(initialValue: fixtureShowStorefrontPicker)
+    }
+    #endif
+
     var body: some View {
         AdaptiveNavigationContainer {
-            VStack(spacing: 0) {
-                platformSelectorBar
-
-                Divider()
-
-                Group {
-                    if isSearching {
-                        ScrollableCenteredPlaceholder {
-                            VStack(spacing: 14) {
-                                ProgressView()
-                                    .scaleEffect(1.2)
-                                Text(
-                                    L10n.fmt(
-                                        "search.loading_platform",
-                                        store.selectedCountry,
-                                        store.selectedPlatform.localizedTitle
-                                    )
-                                )
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 24)
-                            }
-                            .padding(.vertical, 20)
-                        }
-                    } else if let err = errorMessage {
-                        ScrollableCenteredPlaceholder {
-                            VStack(spacing: 14) {
-                                PlaceholderHeroIcon(systemName: "wifi.exclamationmark", color: .orange)
-                                Text(L10n.tr("search.failed_title"))
-                                    .font(.headline)
-                                    .multilineTextAlignment(.center)
-                                Text(err)
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 28)
-                                Button(L10n.tr("common.retry")) {
-                                    performSearch()
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                            .padding(.vertical, 20)
-                        }
-                    } else if results.isEmpty {
-                        emptyPlaceholder
-                    } else {
-                        List(results, id: \.id) { app in
-                            NavigationLink {
-                                LazyView(AppDetailView(app: app))
-                            } label: {
-                                SearchAppRow(app: app, store: store)
-                                    .equatable()
-                            }
-                        }
-                        .listStyle(.plain)
-                    }
-                }
-            }
-            .navigationTitle(L10n.tr("search.nav_title"))
-            .searchable(
-                text: $query,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: L10n.tr("search.prompt")
-            )
-            .onSubmit(of: .search) {
-                performSearch()
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showStorefrontPicker = true
-                    } label: {
-                        storefrontToolbarLabel
-                    }
-                }
-            }
-            .sheet(isPresented: $showStorefrontPicker) {
-                StorefrontPickerSheet(
-                    selectedCountry: $store.selectedCountry,
-                    storefronts: store.storefronts
+            searchMainContent
+                .navigationTitle(L10n.tr("search.nav_title"))
+                .searchable(
+                    text: $query,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: L10n.tr("search.prompt")
                 )
-            }
-            .onChange(of: store.selectedCountry) { _ in
-                if hasSearched && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    results = []
+                .onSubmit(of: .search) {
                     performSearch()
-                } else {
-                    searchTask?.cancel()
-                    isSearching = false
-                    errorMessage = nil
-                    results = []
+                }
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            showStorefrontPicker = true
+                        } label: {
+                            storefrontToolbarLabel
+                        }
+                    }
+                }
+                .sheet(isPresented: $showStorefrontPicker) {
+                    StorefrontPickerSheet(
+                        selectedCountry: $store.selectedCountry,
+                        storefronts: store.storefronts
+                    )
+                }
+                .onChange(of: store.selectedCountry) { _ in
+                    if hasSearched && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        results = []
+                        performSearch()
+                    } else {
+                        searchTask?.cancel()
+                        isSearching = false
+                        errorMessage = nil
+                        results = []
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var searchMainContent: some View {
+        if isSearching {
+            placeholderWithPlatformBar {
+                VStack(spacing: 14) {
+                    ProgressView()
+                        .scaleEffect(1.2)
+                    Text(
+                        L10n.fmt(
+                            "search.loading_platform",
+                            store.selectedCountry,
+                            store.selectedPlatform.localizedTitle
+                        )
+                    )
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                }
+                .padding(.vertical, 20)
+            }
+        } else if let err = errorMessage {
+            placeholderWithPlatformBar {
+                VStack(spacing: 14) {
+                    PlaceholderHeroIcon(systemName: "wifi.exclamationmark", color: .orange)
+                    Text(L10n.tr("search.failed_title"))
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                    Text(err)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    Button(L10n.tr("common.retry")) {
+                        performSearch()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                }
+                .padding(.vertical, 20)
+            }
+        } else if results.isEmpty {
+            placeholderWithPlatformBar {
+                emptyPlaceholderContent
+            }
+        } else {
+            searchResultsList
+        }
+    }
+
+    @ViewBuilder
+    private func placeholderWithPlatformBar<Content: View>(
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        ScrollableCenteredPlaceholder(alignment: .top, minHeight: 220) {
+            platformSelectorBar
+        } content: {
+            content()
+        }
+    }
+
+    @ViewBuilder
+    private var searchResultsList: some View {
+        let rows = ForEach(results, id: \.id) { app in
+            NavigationLink {
+                LazyView(AppDetailView(app: app))
+            } label: {
+                SearchAppRow(app: app, store: store)
+                    .equatable()
+            }
+        }
+
+        if horizontalSizeClass == .regular {
+            List {
+                Section {
+                    rows
+                } header: {
+                    platformSelectorBar
+                        .textCase(nil)
+                        .listRowInsets(EdgeInsets(top: 0, leading: -20, bottom: 8, trailing: -20))
                 }
             }
+            .listStyle(.insetGrouped)
+        } else {
+            List {
+                platformSelectorBar
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
+                rows
+            }
+            .listStyle(.plain)
         }
     }
 
     @ViewBuilder
     private var storefrontToolbarLabel: some View {
         let inner = HStack(spacing: 4) {
-            Text(Formatters.flagEmoji(for: store.selectedCountry))
+            if let flag = Formatters.renderableFlagEmoji(for: store.selectedCountry) {
+                Text(flag)
+            }
             Text(store.selectedCountry)
                 .font(.subheadline.weight(.semibold))
             Image(systemName: "chevron.down")
@@ -138,68 +197,55 @@ struct SearchTabView: View {
             HStack(spacing: 8) {
                 ForEach(FfiPlatform.allPlatforms, id: \.self) { platform in
                     let isSelected = store.selectedPlatform == platform
-                    Button {
+                    AdaptiveFilterPill(
+                        title: platform.localizedTitle,
+                        systemImage: platform.systemImageName,
+                        isSelected: isSelected
+                    ) {
                         guard store.selectedPlatform != platform else { return }
                         store.selectedPlatform = platform
                         if hasSearched && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             performSearch()
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: platform.systemImageName)
-                                .font(.caption.weight(.semibold))
-                            Text(platform.localizedTitle)
-                                .font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(
-                            isSelected
-                                ? Color.accentColor
-                                : Color.secondary.opacity(0.12)
-                        )
-                        .foregroundColor(isSelected ? .white : .primary)
-                        .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, horizontalSizeClass == .regular ? 20 : 16)
+            .padding(.trailing, horizontalSizeClass == .regular ? 20 : 28)
             .padding(.vertical, 8)
         }
+        .horizontalTrailingFade(width: horizontalSizeClass == .regular ? 0 : 24)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.tr("search.platform_selector_accessibility"))
     }
 
-    private var emptyPlaceholder: some View {
-        ScrollableCenteredPlaceholder {
-            VStack(spacing: 16) {
-                PlaceholderHeroIcon(
-                    systemName: hasSearched ? "magnifyingglass.circle" : "sparkles.rectangle.stack"
-                )
-                Text(
-                    hasSearched
-                        ? L10n.tr("search.empty.no_results_title")
-                        : L10n.tr("search.empty.initial_title")
-                )
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-                Text(
-                    hasSearched
-                        ? L10n.fmt(
-                            "search.empty.no_results_subtitle",
-                            "\(store.selectedPlatform.localizedTitle) · \(store.selectedCountry)"
-                        )
-                        : L10n.tr("search.empty.initial_subtitle")
-                )
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            }
-            .padding(.vertical, 20)
+    private var emptyPlaceholderContent: some View {
+        VStack(spacing: 16) {
+            PlaceholderHeroIcon(
+                systemName: hasSearched ? "magnifyingglass.circle" : "sparkles.rectangle.stack"
+            )
+            Text(
+                hasSearched
+                    ? L10n.tr("search.empty.no_results_title")
+                    : L10n.tr("search.empty.initial_title")
+            )
+            .font(.headline)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            Text(
+                hasSearched
+                    ? L10n.fmt(
+                        "search.empty.no_results_subtitle",
+                        "\(store.selectedPlatform.localizedTitle) · \(store.selectedCountry)"
+                    )
+                    : L10n.tr("search.empty.initial_subtitle")
+            )
+            .font(.subheadline)
+            .foregroundColor(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
         }
+        .padding(.vertical, 20)
     }
 
     private func performSearch() {
@@ -256,6 +302,8 @@ struct SearchTabView: View {
 }
 
 private struct SearchAppRow: View, Equatable {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let app: FfiApp
     /// Plain reference (not `@ObservedObject`) so rows stay `Equatable` without Combine subscriptions.
     let store: AppStoreModel
@@ -265,39 +313,50 @@ private struct SearchAppRow: View, Equatable {
     }
 
     var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            accessibilityLayout
+                .padding(.vertical, 6)
+        } else {
+            standardLayout
+                .padding(.vertical, 4)
+        }
+    }
+
+    private var standardLayout: some View {
         HStack(spacing: 12) {
             AppArtworkView(urlString: app.artworkUrl, size: 58)
                 .equatable()
 
             VStack(alignment: .leading, spacing: 4) {
+                Text(app.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 HStack(spacing: 6) {
-                    Text(app.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    if app.platform != .iphone {
-                        PlatformBadgePill(
-                            platform: app.platform,
-                            packageFormat: app.platform == .macos ? .pkg : .ipa
-                        )
-                        .equatable()
+                    PlatformBadgePill(
+                        platform: app.platform,
+                        packageFormat: app.platform == .macos ? .pkg : .ipa
+                    )
+                    .equatable()
+                    if let seller = app.sellerName, !seller.isEmpty {
+                        Text(seller)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
                     }
                 }
 
-                if let seller = app.sellerName {
-                    Text(seller)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if let metaPrefix = versionAndSizeSummary {
                         Text(verbatim: metaPrefix)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         Text(verbatim: "·")
                     }
                     Text(Formatters.price(of: app))
                         .foregroundColor(priceColor)
+                        .fontWeight(.medium)
                         .lineLimit(1)
                         .layoutPriority(1)
                 }
@@ -305,19 +364,57 @@ private struct SearchAppRow: View, Equatable {
                 .foregroundColor(.secondary)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
-            Button {
+            AdaptiveRowDownloadButton(
+                accessibilityLabel: L10n.fmt("search.row.download_accessibility", app.name)
+            ) {
                 store.startDownload(app: app, externalVersionId: nil, versionLabel: app.version)
-            } label: {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.title2)
-                    .foregroundColor(.accentColor)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(L10n.fmt("search.row.download_accessibility", app.name))
         }
-        .padding(.vertical, 4)
+    }
+
+    private var accessibilityLayout: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                AppArtworkView(urlString: app.artworkUrl, size: 54)
+                    .equatable()
+                Spacer()
+                AdaptiveRowDownloadButton(
+                    accessibilityLabel: L10n.fmt("search.row.download_accessibility", app.name)
+                ) {
+                    store.startDownload(app: app, externalVersionId: nil, versionLabel: app.version)
+                }
+            }
+
+            Text(app.name)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+
+            PlatformBadgePill(
+                platform: app.platform,
+                packageFormat: app.platform == .macos ? .pkg : .ipa
+            )
+            .equatable()
+
+            if let seller = app.sellerName {
+                Text(seller)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                if let metaPrefix = versionAndSizeSummary {
+                    Text(verbatim: metaPrefix)
+                        .foregroundColor(.secondary)
+                }
+                Text(Formatters.price(of: app))
+                    .foregroundColor(priceColor)
+                    .fontWeight(.semibold)
+            }
+            .font(.subheadline.monospacedDigit())
+        }
     }
 
     private var versionAndSizeSummary: String? {

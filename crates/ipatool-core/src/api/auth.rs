@@ -41,7 +41,17 @@ pub async fn login(
         plist::to_writer_xml(&mut body_bytes, &body)
             .map_err(|e| ClientError::UnexpectedResponse(format!("plist serialize: {e}")))?;
 
-        tracing::debug!(attempt, url = %current_url, signed = signer.is_some(), "sending auth request");
+        let safe_url = current_url
+            .as_str()
+            .split('?')
+            .next()
+            .unwrap_or(current_url.as_str());
+        tracing::debug!(
+            attempt,
+            url = safe_url,
+            signed = signer.is_some(),
+            "sending auth request"
+        );
 
         let mut request = client
             .http()
@@ -78,7 +88,8 @@ pub async fn login(
             let new_url = location
                 .to_str()
                 .map_err(|_| ClientError::MissingHeader("location (invalid)".into()))?;
-            tracing::debug!(new_url, "following redirect");
+            let safe_redirect = new_url.split('?').next().unwrap_or(new_url);
+            tracing::debug!(new_url = safe_redirect, "following redirect");
             let new_url = current_url
                 .join(new_url)
                 .map_err(|e| ClientError::UnexpectedResponse(format!("redirect URL: {e}")))?;

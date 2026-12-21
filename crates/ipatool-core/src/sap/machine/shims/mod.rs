@@ -117,7 +117,12 @@ impl Shims {
         core_exports: HashMap<String, u64>,
         icxs: Vec<u8>,
     ) -> Result<Self, ClientError> {
-        guest.mem_map(SHIM_BASE, SHIM_SIZE)?;
+        guest.mem_map_prot(SHIM_BASE, SHIM_CODE_SIZE, crate::sap::unicorn::PROT_RX)?;
+        guest.mem_map_prot(
+            SHIM_BASE + SHIM_CODE_SIZE,
+            SHIM_SIZE - SHIM_CODE_SIZE,
+            crate::sap::unicorn::PROT_RW,
+        )?;
 
         let mut shims = Self {
             entries: HashMap::new(),

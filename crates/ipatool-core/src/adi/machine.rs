@@ -103,13 +103,17 @@ impl Machine {
 
         {
             let guest = engine.guest();
-            for (address, size) in [
-                (RETURN_ADDRESS, PAGE_SIZE),
-                (SCRATCH_BASE, SCRATCH_SIZE),
-                (shims::HEAP_BASE, shims::HEAP_SIZE),
-                (STACK_BASE, STACK_SIZE),
+            for (address, size, perms) in [
+                (RETURN_ADDRESS, PAGE_SIZE, crate::sap::unicorn::PROT_RX),
+                (SCRATCH_BASE, SCRATCH_SIZE, crate::sap::unicorn::PROT_RW),
+                (
+                    shims::HEAP_BASE,
+                    shims::HEAP_SIZE,
+                    crate::sap::unicorn::PROT_RW,
+                ),
+                (STACK_BASE, STACK_SIZE, crate::sap::unicorn::PROT_RW),
             ] {
-                guest.mem_map(address, size)?;
+                guest.mem_map_prot(address, size, perms)?;
             }
             guest.mem_write(RETURN_ADDRESS, &[HLT])?;
         }

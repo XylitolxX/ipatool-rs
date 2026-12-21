@@ -197,6 +197,33 @@ final class OtaInstallManager: ObservableObject {
         refreshCapabilities()
     }
 
+    #if DEBUG
+    init(uiFixture scene: UiFixtureScene) {
+        self.isTrollStoreAvailable = false
+        self.isTrollStoreAutoDetected = false
+        self.canEnableTrollStoreSchemeManually = false
+
+        if scene == .downloadsPopulated {
+            let info = UiFixtureData.sampleOtaSessionInfo
+            let session = OtaSessionState(
+                id: "fixture-ota-1",
+                ipaPath: "/tmp/Shadowrocket_2.2.68.ipa",
+                displayName: info.displayName,
+                version: info.bundleVersion
+            )
+            session.activeSession = info
+            session.activeTransport = .zeroCaRemote(host: "ota.claudx.top")
+            session.phase = .transferring(sent: 20_600_000, total: info.fileSize, speed: 14_800_000)
+            self.sessions = [session]
+        } else if scene == .caGuideSheet {
+            let info = UiFixtureData.sampleOtaSessionInfo
+            self.caGuideSessionState.activeSession = info
+            self.caGuideSessionState.activeTransport = .offlineLocalCa(host: info.host)
+            self.caGuideSessionState.phase = .awaitingCaTrust
+            self.showCaGuideSheet = true
+        }
+    }
+    #endif
 
     var hasActiveSession: Bool {
         !sessions.isEmpty
@@ -301,6 +328,11 @@ final class OtaInstallManager: ObservableObject {
             return
         }
         lastCore = core
+        DiagnosticLogger.shared.log(
+            "Start OTA install: bundleId=\(ipa.bundleId) version=\(ipa.version) mode=\(installMode.rawValue)",
+            level: .info,
+            category: "OTA"
+        )
 
         // If this exact IPA is already registered and live on the shared server, keep its route
         // untouched so an in-flight `appstored` transfer/retry is never interrupted.
@@ -371,6 +403,11 @@ final class OtaInstallManager: ObservableObject {
             return
         }
         lastCore = core
+        DiagnosticLogger.shared.log(
+            "Start OTA install: bundleId=\(ipa.bundleId) version=\(ipa.version) mode=\(installMode.rawValue)",
+            level: .info,
+            category: "OTA"
+        )
 
         Task {
             guard let gen = await prepareRoute(for: session, ipaPath: ipa.filePath, core: core),
@@ -869,6 +906,11 @@ final class OtaInstallManager: ObservableObject {
             guard gen == session.generation else { return nil }
             session.activeSession = nil
             session.phase = .failed(Formatters.friendlyError(error))
+            DiagnosticLogger.shared.log(
+                "OTA prepareRoute failed for \(session.id): \(error.localizedDescription)",
+                level: .error,
+                category: "OTA"
+            )
             syncBackgroundKeepAlive()
             return nil
         }
@@ -895,6 +937,11 @@ final class OtaInstallManager: ObservableObject {
                 let host = URL(string: reflectorPing)?.host ?? ""
                 session.activeTransport = .zeroCaRemote(host: host)
                 session.selectedItmsUrl = remoteItms
+                DiagnosticLogger.shared.log(
+                    "OTA resolved Zero-CA transport: session=\(session.id) host=\(host) port=\(info.port)",
+                    level: .info,
+                    category: "OTA"
+                )
                 if showCaGuideSheet {
                     showCaGuideSheet = false
                 }
@@ -913,6 +960,11 @@ final class OtaInstallManager: ObservableObject {
                   sessions.contains(where: { $0.id == session.id })
             else { return }
             session.phase = .failed(L10n.tr("ota.error.offline_mdns_unavailable"))
+            DiagnosticLogger.shared.log(
+                "OTA offline mDNS activation failed for \(session.id): \(error.localizedDescription)",
+                level: .error,
+                category: "OTA"
+            )
             syncBackgroundKeepAlive()
             return
         }
@@ -932,6 +984,11 @@ final class OtaInstallManager: ObservableObject {
 
         session.activeTransport = .offlineLocalCa(host: offlineInfo.host)
         session.selectedItmsUrl = offlineInfo.itmsUrl
+        DiagnosticLogger.shared.log(
+            "OTA resolved Offline-CA transport: session=\(session.id) host=\(offlineInfo.host) port=\(offlineInfo.port) caTrusted=\(trusted)",
+            level: .info,
+            category: "OTA"
+        )
         if trusted {
             if showCaGuideSheet {
                 showCaGuideSheet = false
@@ -1073,6 +1130,11 @@ final class OtaInstallManager: ObservableObject {
                 showCaGuideSheet = false
             }
         case .manifestRequested:
+            DiagnosticLogger.shared.log(
+                "OTA manifest requested by system: session=\(sessionId)",
+                level: .info,
+                category: "OTA"
+            )
             if case .transferring = session.phase {
                 break
             }
@@ -1080,6 +1142,11 @@ final class OtaInstallManager: ObservableObject {
                 session.phase = .promptingSystemInstall
             }
         case let .transferStarted(totalBytes):
+            DiagnosticLogger.shared.log(
+                "OTA IPA transfer started: session=\(sessionId) totalBytes=\(totalBytes)",
+                level: .info,
+                category: "OTA"
+            )
             session.lastProgressPublishUptime = 0
             session.phase = .transferring(sent: 0, total: totalBytes, speed: 0)
             savePersistedOtaSessions()
@@ -1090,6 +1157,11 @@ final class OtaInstallManager: ObservableObject {
                 session.phase = .transferring(sent: sentBytes, total: totalBytes, speed: bytesPerSec)
             }
         case .transferComplete:
+            DiagnosticLogger.shared.log(
+                "OTA IPA transfer complete: session=\(sessionId)",
+                level: .info,
+                category: "OTA"
+            )
             session.phase = .completed
             savePersistedOtaSessions()
             scheduleGracefulPostInstallShutdown(for: session, generation: generation)

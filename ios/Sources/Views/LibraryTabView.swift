@@ -26,6 +26,7 @@ extension FfiPurchasedApp {
 
 struct LibraryTabView: View {
     @EnvironmentObject private var store: AppStoreModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var filterQuery: String = ""
     @State private var selectedPlatformFilter: FfiPlatform?
@@ -63,11 +64,7 @@ struct LibraryTabView: View {
                 if store.account == nil {
                     signedOutPlaceholder
                 } else {
-                    VStack(spacing: 0) {
-                        platformFilterBar
-                        Divider()
-                        libraryContent
-                    }
+                    libraryContent
                 }
             }
             .navigationTitle(L10n.tr("library.nav_title"))
@@ -117,7 +114,7 @@ struct LibraryTabView: View {
     private var platformFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                filterPill(
+                AdaptiveFilterPill(
                     title: L10n.tr("library.filter.all"),
                     systemImage: "square.grid.2x2",
                     isSelected: selectedPlatformFilter == nil
@@ -126,7 +123,7 @@ struct LibraryTabView: View {
                 }
 
                 ForEach(Self.filterablePlatforms, id: \.self) { platform in
-                    filterPill(
+                    AdaptiveFilterPill(
                         title: platform.localizedTitle,
                         systemImage: platform.systemImageName,
                         isSelected: selectedPlatformFilter == platform
@@ -135,37 +132,17 @@ struct LibraryTabView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, horizontalSizeClass == .regular ? 20 : 16)
+            .padding(.trailing, horizontalSizeClass == .regular ? 20 : 28)
             .padding(.vertical, 8)
         }
-    }
-
-    private func filterPill(
-        title: String,
-        systemImage: String,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.caption.weight(.semibold))
-                Text(title)
-                    .font(.caption.weight(.semibold))
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
-            .foregroundColor(isSelected ? .white : .primary)
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        .horizontalTrailingFade(width: horizontalSizeClass == .regular ? 0 : 24)
     }
 
     @ViewBuilder
     private var libraryContent: some View {
         if store.isLoadingPurchases && store.purchasedApps.isEmpty {
-            ScrollableCenteredPlaceholder {
+            placeholderWithFilterBar {
                 VStack(spacing: 14) {
                     ProgressView()
                         .scaleEffect(1.2)
@@ -181,7 +158,7 @@ struct LibraryTabView: View {
                 .padding(.vertical, 20)
             }
         } else if let err = store.purchasesError, store.purchasedApps.isEmpty {
-            ScrollableCenteredPlaceholder {
+            placeholderWithFilterBar {
                 VStack(spacing: 14) {
                     PlaceholderHeroIcon(systemName: "exclamationmark.triangle", color: .orange)
                     Text(L10n.tr("library.failed_title"))
@@ -196,11 +173,12 @@ struct LibraryTabView: View {
                         store.loadPurchasedApps(forceRefresh: true)
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                 }
                 .padding(.vertical, 20)
             }
         } else if store.purchasedApps.isEmpty {
-            ScrollableCenteredPlaceholder {
+            placeholderWithFilterBar {
                 VStack(spacing: 14) {
                     PlaceholderHeroIcon(systemName: "books.vertical")
                     Text(L10n.tr("library.empty_title"))
@@ -215,13 +193,14 @@ struct LibraryTabView: View {
                         store.loadPurchasedApps(forceRefresh: true)
                     }
                     .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
                 }
                 .padding(.vertical, 20)
             }
         } else {
             let matchingApps = computeFilteredApps()
             if matchingApps.isEmpty {
-                ScrollableCenteredPlaceholder {
+                placeholderWithFilterBar {
                     VStack(spacing: 12) {
                         PlaceholderHeroIcon(systemName: "line.3.horizontal.decrease.circle")
                         Text(L10n.tr("library.no_filter_matches_title"))
@@ -236,42 +215,86 @@ struct LibraryTabView: View {
                     .padding(.vertical, 20)
                 }
             } else {
-                List {
-                    Text(
-                        L10n.fmt(
-                            "library.count_header",
-                            matchingApps.count,
-                            store.purchasedApps.count
-                        )
+                libraryMatchesList(matchingApps)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func placeholderWithFilterBar<Content: View>(
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        ScrollableCenteredPlaceholder(alignment: .top, minHeight: 220) {
+            platformFilterBar
+        } content: {
+            content()
+        }
+    }
+
+    @ViewBuilder
+    private func libraryMatchesList(_ matchingApps: [FfiPurchasedApp]) -> some View {
+        let countTitle = L10n.fmt(
+            "library.count_header",
+            matchingApps.count,
+            store.purchasedApps.count
+        )
+        let rows = ForEach(matchingApps, id: \.id) { purchased in
+            let targetPlatform = selectedPlatformFilter ?? purchased.defaultPlatform
+            NavigationLink {
+                LazyView(
+                    AppDetailView(
+                        purchasedApp: purchased,
+                        initialPlatform: targetPlatform
                     )
+                )
+            } label: {
+                PurchasedAppRow(
+                    app: purchased,
+                    targetPlatform: targetPlatform,
+                    store: store
+                )
+                .equatable()
+            }
+        }
+
+        if horizontalSizeClass == .regular {
+            List {
+                Section {
+                    rows
+                } header: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        platformFilterBar
+                            .padding(.horizontal, -20)
+                        Text(countTitle)
+                            .font(.footnote.weight(.medium))
+                            .foregroundColor(.secondary)
+                    }
+                    .textCase(nil)
+                    .padding(.bottom, 4)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .refreshable {
+                await store.reloadPurchasedAppsAsync()
+            }
+        } else {
+            List {
+                platformFilterBar
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
+                Text(countTitle)
                     .font(.footnote.weight(.medium))
                     .foregroundColor(.secondary)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     .listRowSeparator(.hidden)
 
-                    ForEach(matchingApps, id: \.id) { purchased in
-                        let targetPlatform = selectedPlatformFilter ?? purchased.defaultPlatform
-                        NavigationLink {
-                            LazyView(
-                                AppDetailView(
-                                    purchasedApp: purchased,
-                                    initialPlatform: targetPlatform
-                                )
-                            )
-                        } label: {
-                            PurchasedAppRow(
-                                app: purchased,
-                                targetPlatform: targetPlatform,
-                                store: store
-                            )
-                            .equatable()
-                        }
-                    }
-                }
-                .listStyle(.plain)
-                .refreshable {
-                    await store.reloadPurchasedAppsAsync()
-                }
+                rows
+            }
+            .listStyle(.plain)
+            .refreshable {
+                await store.reloadPurchasedAppsAsync()
             }
         }
     }
@@ -292,6 +315,7 @@ struct LibraryTabView: View {
                     store.selectedTab = .account
                 }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
             }
             .padding(.vertical, 20)
         }
@@ -299,6 +323,8 @@ struct LibraryTabView: View {
 }
 
 private struct PurchasedAppRow: View, Equatable {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let app: FfiPurchasedApp
     let targetPlatform: FfiPlatform
     /// Plain reference (not `@ObservedObject`) so rows stay `Equatable` without Combine subscriptions.
@@ -325,6 +351,16 @@ private struct PurchasedAppRow: View, Equatable {
     }
 
     var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            accessibilityLayout
+                .padding(.vertical, 6)
+        } else {
+            standardLayout
+                .padding(.vertical, 4)
+        }
+    }
+
+    private var standardLayout: some View {
         HStack(spacing: 12) {
             AppArtworkView(urlString: app.artworkUrl, size: 52)
                 .equatable()
@@ -332,13 +368,15 @@ private struct PurchasedAppRow: View, Equatable {
             VStack(alignment: .leading, spacing: 4) {
                 Text(app.name)
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if !app.bundleId.isEmpty {
                     Text(app.bundleId)
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
 
                 platformBadgesView
@@ -349,64 +387,102 @@ private struct PurchasedAppRow: View, Equatable {
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
-            Button {
+            AdaptiveRowDownloadButton(
+                accessibilityLabel: L10n.fmt("search.row.download_accessibility", app.name)
+            ) {
                 store.startDownload(
                     app: app.toFfiApp(platform: targetPlatform),
                     externalVersionId: nil,
                     versionLabel: app.version
                 )
-            } label: {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.title2)
-                    .foregroundColor(.accentColor)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(L10n.fmt("search.row.download_accessibility", app.name))
         }
-        .padding(.vertical, 4)
+    }
+
+    private var accessibilityLayout: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                AppArtworkView(urlString: app.artworkUrl, size: 50)
+                    .equatable()
+                Spacer()
+                AdaptiveRowDownloadButton(
+                    accessibilityLabel: L10n.fmt("search.row.download_accessibility", app.name)
+                ) {
+                    store.startDownload(
+                        app: app.toFfiApp(platform: targetPlatform),
+                        externalVersionId: nil,
+                        versionLabel: app.version
+                    )
+                }
+            }
+
+            Text(app.name)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !app.bundleId.isEmpty {
+                Text(app.bundleId)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            platformBadgesView
+
+            Text(verbatim: metadataSummary)
+                .font(.subheadline.monospacedDigit())
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
     private var platformBadgesView: some View {
         let platforms = app.platforms.isEmpty ? [targetPlatform] : app.platforms
-        let singleRow = HStack(spacing: 6) {
-            ForEach(platforms, id: \.self) { plat in
-                PlatformBadgePill(
-                    platform: plat,
-                    packageFormat: plat == .macos ? .pkg : .ipa
-                )
-                .equatable()
+        if #available(iOS 16.0, *) {
+            WrappingFlowLayout(horizontalSpacing: 5, verticalSpacing: 4) {
+                ForEach(platforms, id: \.self) { plat in
+                    PlatformBadgePill(
+                        platform: plat,
+                        packageFormat: plat == .macos ? .pkg : .ipa
+                    )
+                    .equatable()
+                }
             }
-        }
-
-        if platforms.count > 2, #available(iOS 16.0, *) {
-            ViewThatFits(in: .horizontal) {
-                singleRow
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(platforms.prefix(2)), id: \.self) { plat in
-                            PlatformBadgePill(
-                                platform: plat,
-                                packageFormat: plat == .macos ? .pkg : .ipa
-                            )
-                            .equatable()
-                        }
+        } else if platforms.count > 2 {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    ForEach(Array(platforms.prefix(2)), id: \.self) { plat in
+                        PlatformBadgePill(
+                            platform: plat,
+                            packageFormat: plat == .macos ? .pkg : .ipa
+                        )
+                        .equatable()
                     }
-                    HStack(spacing: 6) {
-                        ForEach(Array(platforms.dropFirst(2)), id: \.self) { plat in
-                            PlatformBadgePill(
-                                platform: plat,
-                                packageFormat: plat == .macos ? .pkg : .ipa
-                            )
-                            .equatable()
-                        }
+                }
+                HStack(spacing: 5) {
+                    ForEach(Array(platforms.dropFirst(2)), id: \.self) { plat in
+                        PlatformBadgePill(
+                            platform: plat,
+                            packageFormat: plat == .macos ? .pkg : .ipa
+                        )
+                        .equatable()
                     }
                 }
             }
         } else {
-            singleRow
+            HStack(spacing: 5) {
+                ForEach(platforms, id: \.self) { plat in
+                    PlatformBadgePill(
+                        platform: plat,
+                        packageFormat: plat == .macos ? .pkg : .ipa
+                    )
+                    .equatable()
+                }
+            }
         }
     }
 }

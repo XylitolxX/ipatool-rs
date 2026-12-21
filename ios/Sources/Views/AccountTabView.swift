@@ -211,110 +211,130 @@ private final class AccountSignInController: ObservableObject {
 struct AccountTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var updateChecker: AppUpdateChecker
     @EnvironmentObject private var otaManager: OtaInstallManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @StateObject private var initialSignIn = AccountSignInController()
     @State private var activeSheet: AccountSheetModal?
-    @State private var reflectorUrlDraft: String = ""
-    @State private var reflectorUrlError: String?
-    @State private var reflectorUrlSaved: Bool = false
 
     var body: some View {
         AdaptiveNavigationContainer {
-            List {
-                if initialSignIn.isAwaitingAliasRetry {
-                    AccountSignInSectionView(
-                        controller: initialSignIn,
-                        isAddSheet: false,
-                        onCompleted: {}
-                    )
-                }
+            accountListWithAboutNavigation
+        }
+    }
 
-                if let account = store.account {
-                    signedInSection(account)
-                    allAccountsSection(activeId: account.id)
-                } else if !store.accounts.isEmpty {
-                    allAccountsSection(activeId: nil)
-                } else if !initialSignIn.isAwaitingAliasRetry {
-                    AccountSignInSectionView(
-                        controller: initialSignIn,
-                        isAddSheet: false,
-                        onCompleted: {}
-                    )
-                }
+    @ViewBuilder
+    private var accountListWithAboutNavigation: some View {
+        let baseList = List {
+            if initialSignIn.isAwaitingAliasRetry {
+                AccountSignInSectionView(
+                    controller: initialSignIn,
+                    isAddSheet: false,
+                    onCompleted: {}
+                )
+            }
 
-                otaInstallSection
-                storageAndSecuritySection
-                aboutSection
+            if let account = store.account {
+                signedInSection(account)
+                allAccountsSection(activeId: account.id)
+            } else if !store.accounts.isEmpty {
+                allAccountsSection(activeId: nil)
+            } else if !initialSignIn.isAwaitingAliasRetry {
+                AccountSignInSectionView(
+                    controller: initialSignIn,
+                    isAddSheet: false,
+                    onCompleted: {}
+                )
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle(L10n.tr("account.nav_title"))
-            .onAppear {
-                reflectorUrlDraft = otaManager.customReflectorUrl
+
+            settingsSection
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(L10n.tr("account.nav_title"))
+        .sheet(item: $activeSheet) { modal in
+            switch modal {
+            case .addAccount:
+                AddAccountSheetView()
+                    .environmentObject(store)
+            case let .editAlias(targetAccount):
+                EditAliasSheetView(targetAccount: targetAccount)
+                    .environmentObject(store)
             }
-            .sheet(item: $activeSheet) { modal in
-                switch modal {
-                case .addAccount:
-                    AddAccountSheetView()
-                        .environmentObject(store)
-                case let .editAlias(targetAccount):
-                    EditAliasSheetView(targetAccount: targetAccount)
-                        .environmentObject(store)
-                }
+        }
+
+        if #available(iOS 16.0, *) {
+            baseList.navigationDestination(isPresented: $store.shouldOpenAbout) {
+                AboutView()
             }
+        } else {
+            baseList.background(
+                NavigationLink(
+                    destination: LazyView(AboutView()),
+                    isActive: $store.shouldOpenAbout,
+                    label: { EmptyView() }
+                )
+                .hidden()
+            )
         }
     }
 
     private func signedInSection(_ account: FfiAccountInfo) -> some View {
         Section(L10n.tr("account.signed_in.section")) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    Image(systemName: "person.crop.circle.badge.checkmark")
-                        .font(.title2)
-                        .foregroundColor(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(account.name)
-                                .font(.headline)
-                                .lineLimit(1)
-                            Text(L10n.tr("account.signed_in.active_badge"))
-                                .font(.caption2.weight(.bold))
-                                .lineLimit(1)
-                                .fixedSize()
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.green.opacity(0.18))
-                                .foregroundColor(.green)
-                                .clipShape(Capsule())
-                        }
-                        Text(account.email)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+            HStack(alignment: .center, spacing: 12) {
+                profileAvatar(for: account)
+                VStack(alignment: .leading, spacing: 3) {
+                    AdaptivePairStack(spacing: 6) {
+                        Text(account.name)
+                            .font(.headline)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } second: {
+                        Text(L10n.tr("account.signed_in.active_badge"))
+                            .font(.caption2.weight(.bold))
                             .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.16))
+                            .foregroundColor(.green)
+                            .clipShape(Capsule())
                     }
+                    Text(account.email)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
             .padding(.vertical, 4)
 
             infoRow(
-                title: L10n.tr("account.signed_in.alias"),
-                value: account.alias ?? L10n.tr("account.signed_in.alias_none"),
-                monospaced: account.alias != nil
-            )
-            infoRow(
                 title: L10n.tr("account.signed_in.storefront_region"),
                 value: Formatters.countryDisplayName(account.countryCode)
             )
-            infoRow(
-                title: L10n.tr("account.signed_in.storefront_id"),
-                value: account.storeFront.isEmpty ? "—" : account.storeFront
-            )
-            infoRow(title: L10n.tr("account.signed_in.dsid"), value: account.directoryServicesId)
 
             Button {
                 activeSheet = .editAlias(account)
             } label: {
-                Label(L10n.tr("account.signed_in.edit_alias"), systemImage: "tag")
+                HStack(spacing: 8) {
+                    Text(L10n.tr("account.signed_in.alias"))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    Text(account.alias ?? L10n.tr("account.signed_in.alias_none"))
+                        .font(
+                            account.alias != nil
+                                ? .system(.subheadline, design: .monospaced)
+                                : .subheadline
+                        )
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(Color(UIColor.tertiaryLabel))
+                }
             }
 
             Button(role: .destructive) {
@@ -322,14 +342,32 @@ struct AccountTabView: View {
             } label: {
                 HStack {
                     Image(systemName: "rectangle.portrait.and.arrow.right")
-                    Text(
-                        store.accounts.count > 1
-                            ? L10n.tr("account.signed_in.sign_out_current")
-                            : L10n.tr("account.signed_in.sign_out")
-                    )
+                    Text(L10n.tr("account.signed_in.sign_out"))
                 }
             }
         }
+    }
+
+    private func profileAvatar(for account: FfiAccountInfo) -> some View {
+        let initial = account.name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .first
+            .map { String($0).uppercased() }
+        return ZStack {
+            Circle()
+                .fill(Color.accentColor.opacity(0.14))
+            if let initial, !initial.isEmpty {
+                Text(initial)
+                    .font(.headline.weight(.semibold))
+                    .foregroundColor(.accentColor)
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.accentColor)
+            }
+        }
+        .frame(width: 42, height: 42)
+        .accessibilityHidden(true)
     }
 
     private func allAccountsSection(activeId: String?) -> some View {
@@ -342,31 +380,37 @@ struct AccountTabView: View {
                     }
                 } label: {
                     HStack(spacing: 10) {
-                        Text(Formatters.flagEmoji(for: item.countryCode))
-                            .font(.title3)
+                        if let flag = Formatters.renderableFlagEmoji(for: item.countryCode) {
+                            Text(flag)
+                                .font(.title3)
+                        }
 
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                if let alias = item.alias, !alias.isEmpty {
-                                    Text(alias)
-                                        .font(.system(.caption, design: .monospaced).weight(.bold))
-                                        .padding(.horizontal, 6)
+                            AdaptivePairStack(spacing: 6) {
+                                HStack(spacing: 6) {
+                                    if let alias = item.alias, !alias.isEmpty {
+                                        Text(alias)
+                                            .font(.system(.caption, design: .monospaced).weight(.bold))
+                                            .lineLimit(1)
+                                            .fixedSize()
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.accentColor.opacity(0.15))
+                                            .foregroundColor(.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+
+                                    Text(item.countryCode)
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                        .padding(.horizontal, 5)
                                         .padding(.vertical, 1.5)
-                                        .background(Color.accentColor.opacity(0.15))
-                                        .foregroundColor(.accentColor)
+                                        .background(Color.secondary.opacity(0.14))
+                                        .foregroundColor(.secondary)
                                         .clipShape(Capsule())
                                 }
-
-                                Text(item.countryCode)
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Color.secondary.opacity(0.14))
-                                    .foregroundColor(.secondary)
-                                    .clipShape(Capsule())
-
+                            } second: {
                                 if !item.name.isEmpty && item.name != item.email {
                                     Text(item.name)
                                         .font(.subheadline.weight(.medium))
@@ -379,6 +423,7 @@ struct AccountTabView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                         }
 
                         Spacer(minLength: 4)
@@ -421,27 +466,161 @@ struct AccountTabView: View {
         }
     }
 
-    private var otaInstallSection: some View {
-        Section {
-            Picker(
-                L10n.tr("account.ota.mode_label"),
-                selection: Binding(
-                    get: { otaManager.installMode },
-                    set: { otaManager.setInstallMode($0) }
+    private var installModeSummary: String {
+        otaManager.installMode == .automatic
+            ? L10n.tr("account.ota.mode.automatic_short")
+            : L10n.tr("account.ota.mode.offline_short")
+    }
+
+    private var settingsSection: some View {
+        Section(L10n.tr("account.settings.section")) {
+            NavigationLink {
+                LazyView(InstallSettingsView())
+            } label: {
+                settingsRowLabel(
+                    title: L10n.tr("account.ota.section"),
+                    value: installModeSummary,
+                    icon: "antenna.radiowaves.left.and.right",
+                    color: .blue
                 )
-            ) {
-                Text(L10n.tr("account.ota.mode.automatic"))
-                    .tag(OtaInstallMode.automatic)
-                Text(L10n.tr("account.ota.mode.offline_ca"))
-                    .tag(OtaInstallMode.offlineLocalCa)
+            }
+
+            NavigationLink {
+                LazyView(StorageSettingsView())
+            } label: {
+                settingsRowLabel(
+                    title: L10n.tr("account.storage.nav_title"),
+                    value: Formatters.bytes(downloads.cacheBytes),
+                    icon: "internaldrive",
+                    color: .orange
+                )
+            }
+
+            NavigationLink {
+                LazyView(DiagnosticsSettingsView())
+            } label: {
+                settingsRowLabel(
+                    title: L10n.tr("account.diagnostics.nav_title"),
+                    value: nil,
+                    icon: "wrench.and.screwdriver",
+                    color: .indigo
+                )
+            }
+
+            Button {
+                store.shouldOpenAbout = true
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsIconBadge(systemName: "info.circle", color: .gray)
+                    Text(L10n.tr("account.about.section"))
+                        .foregroundColor(.primary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    if let update = updateChecker.availableUpdate {
+                        Text(update.displayTag)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Color.accentColor, in: Capsule())
+                            .fixedSize()
+                    } else {
+                        Text(appVersion)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(Color(UIColor.tertiaryLabel))
+                }
+            }
+        }
+    }
+
+    private func settingsRowLabel(
+        title: String,
+        value: String?,
+        icon: String,
+        color: Color
+    ) -> some View {
+        HStack(spacing: 12) {
+            SettingsIconBadge(systemName: icon, color: color)
+            if dynamicTypeSize.isAccessibilitySize, let value {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundColor(.primary)
+                    Text(value)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 4)
+            } else {
+                Text(title)
+                    .foregroundColor(.primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.9)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
+                if let value {
+                    Text(value)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+    }
+
+    private var appVersion: String {
+        let ver = AppUpdateChecker.currentAppVersion
+        return ver == "0.0.0" ? "—" : "v\(ver)"
+    }
+
+    private func infoRow(title: String, value: String, monospaced: Bool = false) -> some View {
+        AdaptiveKeyValueRow(title: title, value: value, monospaced: monospaced)
+    }
+}
+
+private struct InstallSettingsView: View {
+    @EnvironmentObject private var otaManager: OtaInstallManager
+
+    @State private var reflectorUrlDraft: String = ""
+    @State private var reflectorUrlError: String?
+    @State private var reflectorUrlSaved: Bool = false
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(
+                    L10n.tr("account.ota.mode_label"),
+                    selection: Binding(
+                        get: { otaManager.installMode },
+                        set: { otaManager.setInstallMode($0) }
+                    )
+                ) {
+                    Text(L10n.tr("account.ota.mode.automatic"))
+                        .tag(OtaInstallMode.automatic)
+                    Text(L10n.tr("account.ota.mode.offline_ca"))
+                        .tag(OtaInstallMode.offlineLocalCa)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text(L10n.tr("account.ota.mode_label"))
+            } footer: {
+                Text(
+                    otaManager.installMode == .automatic
+                        ? L10n.fmt("account.ota.footer_automatic", otaManager.effectiveReflectorBaseUrl)
+                        : L10n.tr("account.ota.footer_offline_ca")
+                )
             }
 
             if otaManager.installMode == .automatic {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.tr("account.ota.reflector_label"))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
+                Section {
                     HStack(spacing: 8) {
                         TextField(
                             OtaInstallManager.defaultReflectorBaseUrl,
@@ -473,7 +652,7 @@ struct AccountTabView: View {
 
                     if let err = reflectorUrlError {
                         Text(err)
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundColor(.red)
                     } else if reflectorUrlSaved {
                         Text(
@@ -482,100 +661,558 @@ struct AccountTabView: View {
                                 otaManager.effectiveReflectorBaseUrl
                             )
                         )
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundColor(.green)
                     }
+
+                    if !otaManager.customReflectorUrl.isEmpty {
+                        Button(L10n.tr("account.ota.reset_default")) {
+                            _ = otaManager.setCustomReflectorUrl("")
+                            reflectorUrlDraft = ""
+                            reflectorUrlError = nil
+                            reflectorUrlSaved = true
+                        }
+                    }
+                } header: {
+                    Text(L10n.tr("account.ota.reflector_label"))
+                } footer: {
+                    Text(L10n.tr("account.ota.reflector_footer"))
                 }
-                .padding(.vertical, 2)
             }
-        } header: {
-            Text(L10n.tr("account.ota.section"))
-        } footer: {
-            Text(
-                otaManager.installMode == .automatic
-                    ? L10n.fmt("account.ota.footer_automatic", otaManager.effectiveReflectorBaseUrl)
-                    : L10n.tr("account.ota.footer_offline_ca")
-            )
+
+            Section {
+                if otaManager.canEnableTrollStoreSchemeManually {
+                    Toggle(
+                        L10n.tr("account.environment.trollstore_status"),
+                        isOn: Binding(
+                            get: { otaManager.manualTrollStoreSchemeEnabled },
+                            set: { otaManager.setManualTrollStoreSchemeEnabled($0) }
+                        )
+                    )
+                } else {
+                    AdaptiveKeyValueRow(
+                        title: L10n.tr("account.environment.trollstore_status"),
+                        value: otaManager.isTrollStoreAvailable
+                            ? L10n.tr("account.environment.trollstore_ready")
+                            : L10n.tr("account.environment.trollstore_not_detected")
+                    )
+                }
+            } footer: {
+                if otaManager.canEnableTrollStoreSchemeManually {
+                    Text(L10n.tr("account.environment.trollstore_manual_hint"))
+                }
+            }
+        }
+        .navigationTitle(L10n.tr("account.ota.section"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            reflectorUrlDraft = otaManager.customReflectorUrl
         }
     }
+}
 
-    private var storageAndSecuritySection: some View {
-        Section(L10n.tr("account.environment.section")) {
-            infoRow(
-                title: L10n.tr("account.environment.device_guid"),
-                value: store.deviceGuid,
-                monospaced: true
-            )
+private struct StorageSettingsView: View {
+    @EnvironmentObject private var store: AppStoreModel
+    @EnvironmentObject private var downloads: DownloadManager
 
-            if !store.otaCaFingerprint.isEmpty {
-                infoRow(
-                    title: L10n.tr("account.environment.ota_ca_fingerprint"),
-                    value: store.otaCaFingerprint,
-                    monospaced: true
+    var body: some View {
+        Form {
+            Section {
+                AdaptiveKeyValueRow(
+                    title: L10n.tr("account.environment.purgeable_cache"),
+                    value: Formatters.bytes(downloads.cacheBytes)
+                )
+                AdaptiveKeyValueRow(
+                    title: L10n.tr("account.storage.downloaded_packages"),
+                    value: "\(downloads.completedDownloads.count)"
                 )
             }
 
-            if otaManager.canEnableTrollStoreSchemeManually {
-                Toggle(
-                    isOn: Binding(
-                        get: { otaManager.manualTrollStoreSchemeEnabled },
-                        set: { otaManager.setManualTrollStoreSchemeEnabled($0) }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.tr("account.environment.trollstore_status"))
-                        Text(L10n.tr("account.environment.trollstore_manual_hint"))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+            Section {
+                Button(role: .destructive) {
+                    store.clearAssetCache()
+                } label: {
+                    HStack {
+                        Image(systemName: "trash")
+                        Text(L10n.tr("account.environment.clear_cache_button"))
                     }
                 }
-            } else {
-                infoRow(
-                    title: L10n.tr("account.environment.trollstore_status"),
-                    value: otaManager.isTrollStoreAvailable
-                        ? L10n.tr("account.environment.trollstore_ready")
-                        : L10n.tr("account.environment.trollstore_not_detected")
+                .disabled(downloads.hasRunningDownloads || downloads.cacheBytes == 0)
+            } footer: {
+                Text(
+                    downloads.hasRunningDownloads
+                        ? L10n.tr("account.environment.clear_cache_busy_hint")
+                        : L10n.tr("account.storage.footer")
                 )
             }
+        }
+        .navigationTitle(L10n.tr("account.storage.nav_title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            store.refreshDownloadsAndCache()
+        }
+    }
+}
 
-            infoRow(
-                title: L10n.tr("account.environment.purgeable_cache"),
-                value: Formatters.bytes(downloads.cacheBytes)
-            )
+struct DiagnosticsSettingsView: View {
+    @EnvironmentObject private var store: AppStoreModel
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var otaManager: OtaInstallManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-            // Clearing the cache deletes `.partial` files, so it waits for running downloads.
+    @State private var logLineCount: Int = 0
+    @State private var shareItem: ShareItem?
+
+    private func makeSnapshot() -> DiagnosticLogger.EnvironmentSnapshot {
+        let reflectorHost: String
+        if otaManager.customReflectorUrl.isEmpty {
+            reflectorHost = "default (\(URL(string: OtaInstallManager.defaultReflectorBaseUrl)?.host ?? ""))"
+        } else {
+            reflectorHost = URL(string: otaManager.customReflectorUrl)?.host ?? otaManager.customReflectorUrl
+        }
+        let trollStoreStatus: String
+        if otaManager.isTrollStoreAutoDetected {
+            trollStoreStatus = "auto-detected"
+        } else if otaManager.isTrollStoreAvailable {
+            trollStoreStatus = "manual-enabled"
+        } else {
+            trollStoreStatus = "unavailable"
+        }
+        return DiagnosticLogger.EnvironmentSnapshot(
+            appVersion: AppUpdateChecker.currentAppVersion,
+            buildNumber: AppUpdateChecker.currentBuildNumber,
+            activeRegion: store.account?.countryCode,
+            accountCount: store.accounts.count,
+            installMode: otaManager.installMode.rawValue,
+            reflectorHost: reflectorHost,
+            trollStoreStatus: trollStoreStatus,
+            cacheBytes: downloads.cacheBytes,
+            activeDownloadCount: downloads.activeDownloads.count,
+            completedDownloadCount: downloads.completedDownloads.count,
+            otaCaFingerprint: store.otaCaFingerprint
+        )
+    }
+
+    var body: some View {
+        Form {
+            if let account = store.account {
+                Section(L10n.tr("account.nav_title")) {
+                    copyableRow(
+                        title: L10n.tr("account.signed_in.storefront_id"),
+                        value: account.storeFront.isEmpty ? "—" : account.storeFront,
+                        canCopy: !account.storeFront.isEmpty
+                    )
+                    copyableRow(
+                        title: L10n.tr("account.signed_in.dsid"),
+                        value: account.directoryServicesId,
+                        canCopy: !account.directoryServicesId.isEmpty
+                    )
+                }
+            }
+
+            Section {
+                copyableRow(
+                    title: L10n.tr("account.environment.device_guid"),
+                    value: store.deviceGuid,
+                    canCopy: !store.deviceGuid.isEmpty
+                )
+
+                if !store.otaCaFingerprint.isEmpty {
+                    copyableRow(
+                        title: L10n.tr("account.environment.ota_ca_fingerprint"),
+                        value: store.otaCaFingerprint,
+                        canCopy: true
+                    )
+                }
+
+                AdaptiveKeyValueRow(
+                    title: L10n.tr("account.about.engine"),
+                    value: L10n.tr("account.about.engine_value")
+                )
+            } header: {
+                Text(L10n.tr("account.diagnostics.device_section"))
+            } footer: {
+                Text(L10n.tr("account.diagnostics.footer"))
+            }
+
+            Section {
+                NavigationLink {
+                    LazyView(DiagnosticLogPreviewView(snapshot: makeSnapshot()))
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemName: "doc.text.magnifyingglass", color: .blue)
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("account.diagnostics.view_logs"))
+                                    .foregroundColor(.primary)
+                                Text(L10n.fmt("account.diagnostics.log_count", logLineCount))
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                        } else {
+                            Text(L10n.tr("account.diagnostics.view_logs"))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(L10n.fmt("account.diagnostics.log_count", logLineCount))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                }
+
+                Button {
+                    if let fileUrl = DiagnosticLogger.shared.exportTemporaryLogFile(snapshot: makeSnapshot()) {
+                        shareItem = ShareItem(url: fileUrl)
+                    } else {
+                        store.alertMessage = L10n.tr("account.diagnostics.export_failed")
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemName: "square.and.arrow.up", color: .green)
+                        Text(L10n.tr("account.diagnostics.export_logs"))
+                            .foregroundColor(.primary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                    }
+                }
+
+                Button(role: .destructive) {
+                    DiagnosticLogger.shared.clearAll()
+                    logLineCount = 0
+                    store.toast.show(
+                        L10n.tr("account.diagnostics.logs_cleared"),
+                        systemImage: "checkmark.circle.fill"
+                    )
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemName: "trash", color: .red)
+                            .opacity(logLineCount == 0 ? 0.4 : 1.0)
+                        Text(L10n.tr("account.diagnostics.clear_logs"))
+                    }
+                }
+                .disabled(logLineCount == 0)
+            } header: {
+                Text(L10n.tr("account.diagnostics.logs_section"))
+            } footer: {
+                Text(L10n.tr("account.diagnostics.logs_footer"))
+            }
+        }
+        .navigationTitle(L10n.tr("account.diagnostics.nav_title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            logLineCount = DiagnosticLogger.shared.totalLineCount()
+        }
+        .sheet(item: $shareItem) { item in
+            ActivityShareSheet(items: [item.url])
+        }
+    }
+
+    @ViewBuilder
+    private func copyableRow(title: String, value: String, canCopy: Bool) -> some View {
+        if canCopy {
             Button {
-                store.clearAssetCache()
+                UIPasteboard.general.string = value
+                store.toast.show(
+                    L10n.fmt("account.diagnostics.copied", title),
+                    systemImage: "doc.on.doc"
+                )
             } label: {
-                Label(L10n.tr("account.environment.clear_cache_button"), systemImage: "trash.slash")
+                AdaptiveKeyValueRow(title: title, value: value, monospaced: true)
+                    .foregroundColor(.primary)
             }
-            .disabled(downloads.hasRunningDownloads)
+            .buttonStyle(.plain)
+        } else {
+            AdaptiveKeyValueRow(title: title, value: value, monospaced: true)
+        }
+    }
+}
 
-            if downloads.hasRunningDownloads {
-                Text(L10n.tr("account.environment.clear_cache_busy_hint"))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+private struct DiagnosticLogPreviewView: View {
+    @EnvironmentObject private var store: AppStoreModel
+    let snapshot: DiagnosticLogger.EnvironmentSnapshot
+
+    @State private var reportText: String = ""
+    @State private var shareItem: ShareItem?
+
+    var body: some View {
+        ScrollView {
+            Text(reportText)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundColor(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .textSelection(.enabled)
+        }
+        .background(Color(UIColor.systemGroupedBackground))
+        .navigationTitle(L10n.tr("account.diagnostics.logs_section"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    UIPasteboard.general.string = reportText
+                    store.toast.show(
+                        L10n.fmt("account.diagnostics.copied", L10n.tr("account.diagnostics.logs_section")),
+                        systemImage: "doc.on.doc"
+                    )
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .accessibilityLabel(L10n.tr("common.copy"))
+
+                Button {
+                    if let fileUrl = DiagnosticLogger.shared.exportTemporaryLogFile(snapshot: snapshot) {
+                        shareItem = ShareItem(url: fileUrl)
+                    } else {
+                        store.alertMessage = L10n.tr("account.diagnostics.export_failed")
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel(L10n.tr("account.diagnostics.export_logs"))
+            }
+        }
+        .onAppear {
+            reportText = DiagnosticLogger.shared.buildReport(snapshot: snapshot)
+        }
+        .sheet(item: $shareItem) { item in
+            ActivityShareSheet(items: [item.url])
+        }
+    }
+}
+
+struct AboutView: View {
+    @EnvironmentObject private var store: AppStoreModel
+    @EnvironmentObject private var updateChecker: AppUpdateChecker
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var versionSubtitle: String {
+        let ver = AppUpdateChecker.currentAppVersion
+        let versionLabel = ver == "0.0.0" ? "—" : "v\(ver)"
+        return "\(versionLabel) · MIT License"
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(spacing: 10) {
+                    BundleAppIconView(size: 72)
+                    Text("ipatool")
+                        .font(.title2.weight(.bold))
+                        .foregroundColor(.primary)
+                    Text(versionSubtitle)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+
+            Section {
+                if let update = updateChecker.availableUpdate {
+                    Link(destination: update.releaseUrl) {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "arrow.down.circle.fill", color: .green)
+                            Text(L10n.tr("about.update.available_title"))
+                                .foregroundColor(.primary)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(update.displayTag)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Color.green, in: Capsule())
+                                .fixedSize()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(Color(UIColor.tertiaryLabel))
+                        }
+                    }
+                }
+
+                Button {
+                    Task {
+                        await updateChecker.checkManually()
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemName: "arrow.triangle.2.circlepath", color: .blue)
+                        Text(L10n.tr("about.update.check_action"))
+                            .foregroundColor(.primary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        updateCheckTrailingStatus
+                    }
+                }
+                .disabled(updateChecker.status == .checking)
+            } footer: {
+                if let update = updateChecker.availableUpdate {
+                    Text(update.releaseSummary ?? L10n.tr("about.update.available_footer"))
+                }
+            }
+
+            Section {
+                externalLinkRow(
+                    title: L10n.tr("about.link.github_star"),
+                    subtitle: "Kosthi/ipatool-rs",
+                    icon: "star.fill",
+                    color: Color(red: 0.95, green: 0.64, blue: 0.08),
+                    destination: AppLinks.githubRepo
+                )
+
+                externalLinkRow(
+                    title: L10n.tr("about.link.telegram"),
+                    subtitle: "@ipatool_rs",
+                    icon: "paperplane.fill",
+                    color: Color(red: 0.15, green: 0.65, blue: 0.90),
+                    destination: AppLinks.telegramGroup
+                )
+
+                externalLinkRow(
+                    title: L10n.tr("about.link.issues"),
+                    subtitle: nil,
+                    icon: "exclamationmark.bubble.fill",
+                    color: .orange,
+                    destination: AppLinks.githubIssues
+                )
+
+                externalLinkRow(
+                    title: L10n.tr("about.link.releases"),
+                    subtitle: nil,
+                    icon: "shippingbox.fill",
+                    color: .purple,
+                    destination: AppLinks.githubReleases
+                )
+            } header: {
+                Text(L10n.tr("about.community.section"))
+            } footer: {
+                Text(L10n.tr("about.community.footer"))
+            }
+        }
+        .navigationTitle(L10n.tr("account.about.section"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            updateChecker.markUpdateSeen()
+        }
+        .onChange(of: updateChecker.hasUnseenUpdate) { unseen in
+            if unseen {
+                updateChecker.markUpdateSeen()
             }
         }
     }
 
-    private var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
-            .flatMap { $0.isEmpty ? nil : "v\($0)" } ?? "—"
-    }
-
-    private var aboutSection: some View {
-        Section(L10n.tr("account.about.section")) {
-            infoRow(title: L10n.tr("account.about.version"), value: appVersion)
-            infoRow(
-                title: L10n.tr("account.about.engine"),
-                value: L10n.tr("account.about.engine_value")
-            )
+    @ViewBuilder
+    private var updateCheckTrailingStatus: some View {
+        switch updateChecker.status {
+        case .checking:
+            ProgressView()
+        case .upToDate:
+            Text(L10n.tr("about.update.up_to_date"))
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        case let .failed(message):
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(.orange)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        case .idle, .updateAvailable:
+            EmptyView()
         }
     }
 
-    private func infoRow(title: String, value: String, monospaced: Bool = false) -> some View {
-        AdaptiveKeyValueRow(title: title, value: value, monospaced: monospaced)
+    private func externalLinkRow(
+        title: String,
+        subtitle: String?,
+        icon: String,
+        color: Color,
+        destination: URL
+    ) -> some View {
+        Link(destination: destination) {
+            HStack(spacing: 12) {
+                SettingsIconBadge(systemName: icon, color: color)
+                if dynamicTypeSize.isAccessibilitySize, let subtitle {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .foregroundColor(.primary)
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                } else {
+                    Text(title)
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(UIColor.tertiaryLabel))
+            }
+        }
+    }
+}
+
+private struct BundleAppIconView: View {
+    let size: CGFloat
+
+    private static let loadedIcon: UIImage? = {
+        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String],
+           let name = files.last,
+           let image = UIImage(named: name)
+        {
+            return image
+        }
+        return UIImage(named: "AppIcon")
+    }()
+
+    var body: some View {
+        let cornerRadius = size * 0.225
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        Group {
+            if let image = Self.loadedIcon {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    Color.accentColor
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.system(size: size * 0.48, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+        .accessibilityHidden(true)
     }
 }
 
@@ -584,6 +1221,7 @@ private struct AccountSignInSectionView: View {
     @ObservedObject var controller: AccountSignInController
     let isAddSheet: Bool
     let onCompleted: () -> Void
+    @FocusState private var isTwoFactorFieldFocused: Bool
 
     var body: some View {
         switch controller.step {
@@ -667,20 +1305,15 @@ private struct AccountSignInSectionView: View {
 
     private var twoFactorSection: some View {
         Section {
-            Text(
-                L10n.fmt(
-                    "account.2fa.prompt",
-                    controller.email.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
-            )
-            .font(.subheadline)
-            .foregroundColor(.secondary)
-
             TextField(L10n.tr("account.2fa.code_placeholder"), text: $controller.twoFactorCode)
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
-                .font(.system(.title3, design: .monospaced))
+                .font(.body.monospacedDigit())
+                .focused($isTwoFactorFieldFocused)
                 .disabled(controller.isSubmitting)
+                .onAppear {
+                    isTwoFactorFieldFocused = true
+                }
 
             if let err = controller.errorMessage {
                 Text(err)
@@ -717,6 +1350,13 @@ private struct AccountSignInSectionView: View {
             }
         } header: {
             Text(L10n.tr("account.2fa.section"))
+        } footer: {
+            Text(
+                L10n.fmt(
+                    "account.2fa.prompt",
+                    controller.email.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            )
         }
     }
 
@@ -760,10 +1400,23 @@ private struct AccountSignInSectionView: View {
     }
 }
 
-private struct AddAccountSheetView: View {
+struct AddAccountSheetView: View {
     @EnvironmentObject private var store: AppStoreModel
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var controller = AccountSignInController()
+    @StateObject private var controller: AccountSignInController
+
+    init() {
+        _controller = StateObject(wrappedValue: AccountSignInController())
+    }
+
+    #if DEBUG
+    init(fixtureTwoFactorEmail: String) {
+        let ctrl = AccountSignInController()
+        ctrl.step = .twoFactor
+        ctrl.email = fixtureTwoFactorEmail
+        _controller = StateObject(wrappedValue: ctrl)
+    }
+    #endif
 
     private var sheetTitle: String {
         switch controller.step {

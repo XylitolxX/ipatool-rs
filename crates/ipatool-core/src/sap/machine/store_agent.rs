@@ -23,7 +23,7 @@ use super::{
 use crate::error::{ClientError, IpaError};
 use crate::sap::assets::StoreAgentBundle;
 use crate::sap::macho::Image;
-use crate::sap::unicorn::{Engine, reg};
+use crate::sap::unicorn::{self, Engine, reg};
 
 const STORE_AGENT_BASE: u64 = 0x0000_1000_C000_0000;
 const STORE_AGENT_SCRATCH_SIZE: u64 = 1 << 20;
@@ -33,6 +33,9 @@ const STORE_AGENT_GLOBAL_INIT: u64 = STORE_AGENT_BASE + 0x000C_5FC0;
 const STORE_AGENT_SESSION_INIT: u64 = STORE_AGENT_BASE + 0x000D_EBD0;
 const STORE_AGENT_DECRYPT: u64 = STORE_AGENT_BASE + 0x000E_E700;
 
+#[cfg(feature = "unicorn-tci")]
+const STORE_AGENT_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(not(feature = "unicorn-tci"))]
 const STORE_AGENT_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// `0` lets Unicorn chain translated blocks at full JIT speed while still
 /// enforcing `STORE_AGENT_CALL_TIMEOUT` against guest hangs.
@@ -72,17 +75,46 @@ impl StoreAgent {
         hardware_id: &[u8],
         dp_info: &[u8],
     ) -> Result<Self, ClientError> {
+        Self::open_cancellable(http, cache_dir, bundle, hardware_id, dp_info, None).await
+    }
+
+    /// Like [`StoreAgent::open`], interrupting blocking Unicorn VM initialization
+    /// promptly via `uc_emu_stop` when `cancel` is triggered.
+    pub async fn open_cancellable(
+        http: &reqwest::Client,
+        cache_dir: &Path,
+        bundle: StoreAgentBundle,
+        hardware_id: &[u8],
+        dp_info: &[u8],
+        cancel: Option<CancellationToken>,
+    ) -> Result<Self, ClientError> {
         if dp_info.is_empty() {
             return Err(ClientError::Sap("StoreAgent dpInfo is empty".into()));
+        }
+        if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return Err(ClientError::Sap(
+                "StoreAgent initialization cancelled".into(),
+            ));
         }
         let block = hardware_block(hardware_id)?;
         let engine = Engine::open_with_http(http, cache_dir).await?;
         let dp_info_owned = dp_info.to_vec();
 
         tokio::task::spawn_blocking(move || -> Result<Self, ClientError> {
-            let (mut agent, global_ctx) = Self::boot_global(engine, bundle, &block)?;
+            let cancel_ref = cancel.as_ref();
+            if cancel_ref.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ClientError::Sap(
+                    "StoreAgent initialization cancelled".into(),
+                ));
+            }
+            let (mut agent, global_ctx) = Self::boot_global(engine, bundle, &block, cancel_ref)?;
+            if cancel_ref.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ClientError::Sap(
+                    "StoreAgent initialization cancelled".into(),
+                ));
+            }
             let t1 = Instant::now();
-            let session = agent.init_session(global_ctx, &dp_info_owned)?;
+            let session = agent.init_session(global_ctx, &dp_info_owned, cancel_ref)?;
             tracing::debug!(
                 elapsed_ms = t1.elapsed().as_millis(),
                 session,
@@ -99,6 +131,7 @@ impl StoreAgent {
         mut engine: Engine,
         bundle: StoreAgentBundle,
         hardware: &[u8; 24],
+        cancel: Option<&CancellationToken>,
     ) -> Result<(Self, u32), ClientError> {
         let StoreAgentBundle {
             store_agent: store_agent_bytes,
@@ -123,13 +156,13 @@ impl StoreAgent {
         {
             let guest = engine.guest();
 
-            for (address, size) in [
-                (RETURN_ADDRESS, PAGE_SIZE),
-                (SCRATCH_BASE, STORE_AGENT_SCRATCH_SIZE),
-                (shims::HEAP_BASE, shims::HEAP_SIZE),
-                (STACK_BASE, STACK_SIZE),
+            for (address, size, perms) in [
+                (RETURN_ADDRESS, PAGE_SIZE, unicorn::PROT_RX),
+                (SCRATCH_BASE, STORE_AGENT_SCRATCH_SIZE, unicorn::PROT_RW),
+                (shims::HEAP_BASE, shims::HEAP_SIZE, unicorn::PROT_RW),
+                (STACK_BASE, STACK_SIZE, unicorn::PROT_RW),
             ] {
-                guest.mem_map(address, size)?;
+                guest.mem_map_prot(address, size, perms)?;
             }
 
             guest.mem_write(RETURN_ADDRESS, &[HLT])?;
@@ -170,7 +203,7 @@ impl StoreAgent {
         };
 
         let t0 = Instant::now();
-        let global_ctx = agent.init_global(hardware)?;
+        let global_ctx = agent.init_global(hardware, cancel)?;
         tracing::debug!(
             elapsed_ms = t0.elapsed().as_millis(),
             global_ctx,
@@ -197,7 +230,11 @@ impl StoreAgent {
         )
     }
 
-    fn init_global(&mut self, hardware: &[u8; 24]) -> Result<u32, ClientError> {
+    fn init_global(
+        &mut self,
+        hardware: &[u8; 24],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<u32, ClientError> {
         self.begin_call();
         let res = (|| {
             let hw_addr = self.scratch(Some(hardware), hardware.len() as u64)?;
@@ -207,8 +244,11 @@ impl StoreAgent {
             )?;
             let ctx_field = self.scratch(None, 4)?;
 
-            let status =
-                self.invoke(STORE_AGENT_GLOBAL_INIT, &[0, hw_addr, path_addr, ctx_field])?;
+            let status = self.invoke_cancellable(
+                STORE_AGENT_GLOBAL_INIT,
+                &[0, hw_addr, path_addr, ctx_field],
+                cancel,
+            )?;
             if status as i32 != 0 {
                 return Err(ClientError::Sap(format!(
                     "StoreAgent global initialization returned {}",
@@ -228,13 +268,18 @@ impl StoreAgent {
         res
     }
 
-    fn init_session(&mut self, global_ctx: u32, dp_info: &[u8]) -> Result<u64, ClientError> {
+    fn init_session(
+        &mut self,
+        global_ctx: u32,
+        dp_info: &[u8],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<u64, ClientError> {
         self.begin_call();
         let res = (|| {
             let dp_addr = self.scratch(Some(dp_info), dp_info.len() as u64)?;
             let session_field = self.scratch(None, 8)?;
 
-            let status = self.invoke(
+            let status = self.invoke_cancellable(
                 STORE_AGENT_SESSION_INIT,
                 &[
                     u64::from(global_ctx),
@@ -242,6 +287,7 @@ impl StoreAgent {
                     dp_info.len() as u64,
                     session_field,
                 ],
+                cancel,
             )?;
             if status as i32 != 0 {
                 return Err(ClientError::Sap(format!(
@@ -298,7 +344,22 @@ impl StoreAgent {
     }
 
     fn invoke(&mut self, function: u64, arguments: &[u64]) -> Result<u64, ClientError> {
+        self.invoke_cancellable(function, arguments, None)
+    }
+
+    fn invoke_cancellable(
+        &mut self,
+        function: u64,
+        arguments: &[u64],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<u64, ClientError> {
         const REGISTERS: [i32; 6] = [reg::RDI, reg::RSI, reg::RDX, reg::RCX, reg::R8, reg::R9];
+
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(ClientError::Sap(
+                "StoreAgent initialization cancelled".into(),
+            ));
+        }
 
         {
             let guest = self.engine.guest();
@@ -326,11 +387,12 @@ impl StoreAgent {
         }
 
         let started = Instant::now();
-        self.engine.start(
+        self.engine.start_cancellable(
             function,
             RETURN_ADDRESS,
             STORE_AGENT_CALL_TIMEOUT,
             STORE_AGENT_INSTRUCTION_LIMIT,
+            cancel,
         )?;
 
         let guest = self.engine.guest();
@@ -571,11 +633,12 @@ mod tests {
             .expect("open unicorn engine");
         let block = hardware_block(client.hardware_id()).expect("hardware block");
 
-        let (_agent, global_ctx) =
-            tokio::task::spawn_blocking(move || StoreAgent::boot_global(engine, bundle, &block))
-                .await
-                .expect("worker panicked")
-                .expect("StoreAgent global init");
+        let (_agent, global_ctx) = tokio::task::spawn_blocking(move || {
+            StoreAgent::boot_global(engine, bundle, &block, None)
+        })
+        .await
+        .expect("worker panicked")
+        .expect("StoreAgent global init");
         assert_ne!(global_ctx, 0);
     }
 }

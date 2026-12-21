@@ -3690,6 +3690,31 @@ fileprivate struct FfiConverterOptionTypeFfiApp: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFfiAccountInfo: FfiConverterRustBuffer {
     typealias SwiftType = [FfiAccountInfo]
 
@@ -3910,6 +3935,15 @@ fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: In
     }
 }
 /**
+ * Clears the in-memory Rust diagnostic log ring buffer.
+ */
+public func clearCoreLogs()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ipatool_ffi_fn_func_clear_core_logs(uniffiCallStatus
+    )
+}
+}
+/**
  * Returns the default stateless HTTPS manifest reflector base URL (`https://ota.claudx.top`).
  */
 public func defaultOtaReflectorUrl() -> String  {
@@ -3930,6 +3964,28 @@ public func normalizeOtaReflectorUrl(rawUrl: String)throws  -> String  {
     )
 })
 }
+/**
+ * Returns recent redacted diagnostic log lines captured from Rust `tracing` events.
+ */
+public func recentCoreLogs() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ipatool_ffi_fn_func_recent_core_logs(uniffiCallStatus
+    )
+})
+}
+/**
+ * Redacts sensitive credentials, signed URL queries, account paths, and email addresses
+ * from diagnostic text using the shared Rust redactor.
+ */
+public func redactDiagnosticText(text: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ipatool_ffi_fn_func_redact_diagnostic_text(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -3946,10 +4002,19 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_ipatool_ffi_checksum_func_clear_core_logs() != 25275) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ipatool_ffi_checksum_func_default_ota_reflector_url() != 60923) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_func_normalize_ota_reflector_url() != 22554) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_func_recent_core_logs() != 35310) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_func_redact_diagnostic_text() != 10458) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_cache_size_bytes() != 49093) {

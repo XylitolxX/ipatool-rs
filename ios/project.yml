@@ -63,17 +63,20 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ENABLE_BITCODE: NO
         UNICORN_TCI_LIB_DIR: "$(PROJECT_DIR)/../.cache/unicorn-tci-ios"
+        "UNICORN_TCI_LIB_DIR[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../.cache/unicorn-tci-ios-sim"
+        IPATOOL_FFI_LIB_DIR: "$(PROJECT_DIR)/../target/aarch64-apple-ios/release"
+        "IPATOOL_FFI_LIB_DIR[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../target/aarch64-apple-ios-sim/release"
         SWIFT_OBJC_BRIDGING_HEADER: "$(PROJECT_DIR)/Generated/ipatool_ffiFFI.h"
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(PROJECT_DIR)/Generated"
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
-          - "$(PROJECT_DIR)/../target/aarch64-apple-ios/release"
+          - "$(IPATOOL_FFI_LIB_DIR)"
           - "$(UNICORN_TCI_LIB_DIR)"
         OTHER_LDFLAGS:
           - "$(inherited)"
-          - "$(PROJECT_DIR)/../target/aarch64-apple-ios/release/libipatool_ffi.a"
+          - "$(IPATOOL_FFI_LIB_DIR)/libipatool_ffi.a"
           - "$(UNICORN_TCI_LIB_DIR)/libunicorn.a"
           - "-lm"
           - "-lpthread"
@@ -84,3 +87,40 @@ targets:
           - "CoreFoundation"
           - "-framework"
           - "SystemConfiguration"
+
+  IpatoolIOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: UITests
+    dependencies:
+      - target: IpatoolIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: rs.ipatool.ios.uitests
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        TEST_TARGET_NAME: IpatoolIOS
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  IpatoolIOS:
+    build:
+      targets:
+        IpatoolIOS: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  IpatoolIOSVisualCapture:
+    build:
+      targets:
+        IpatoolIOS: all
+        IpatoolIOSUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - IpatoolIOSUITests

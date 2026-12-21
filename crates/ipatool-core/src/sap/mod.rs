@@ -209,6 +209,18 @@ pub async fn open_store_agent(
     hardware_id: &[u8],
     dp_info: &[u8],
 ) -> Result<machine::store_agent::StoreAgent, ClientError> {
+    open_store_agent_cancellable(http, cache_dir, hardware_id, dp_info, None).await
+}
+
+/// Like [`open_store_agent`], aborting blocking Unicorn VM initialization promptly
+/// via `uc_emu_stop` when `cancel` is triggered.
+pub async fn open_store_agent_cancellable(
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    hardware_id: &[u8],
+    dp_info: &[u8],
+    cancel: Option<tokio_util::sync::CancellationToken>,
+) -> Result<machine::store_agent::StoreAgent, ClientError> {
     if dp_info.is_empty() {
         return Err(ClientError::Sap("StoreAgent dpInfo is empty".into()));
     }
@@ -219,7 +231,15 @@ pub async fn open_store_agent(
         )));
     }
     let bundle = assets::load_store_agent(http, &cache_dir.join("apple-assets")).await?;
-    machine::store_agent::StoreAgent::open(http, cache_dir, bundle, hardware_id, dp_info).await
+    machine::store_agent::StoreAgent::open_cancellable(
+        http,
+        cache_dir,
+        bundle,
+        hardware_id,
+        dp_info,
+        cancel,
+    )
+    .await
 }
 
 #[cfg(test)]

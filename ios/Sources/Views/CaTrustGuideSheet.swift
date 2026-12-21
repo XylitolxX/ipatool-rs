@@ -5,10 +5,21 @@ struct CaTrustGuideSheet: View {
     @ObservedObject var sessionState: OtaSessionState
     @EnvironmentObject private var otaManager: OtaInstallManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var stepBadgeDiameter: CGFloat = 26
+    @State private var copiedFingerprint: Bool = false
 
     private var caDownloadDisplayUrl: String {
         sessionState.activeSession?.caUrl ?? L10n.tr("ca_guide.step1.local_url_fallback")
+    }
+
+    private func formattedFingerprintLines(_ raw: String) -> String {
+        let parts = raw.split(separator: ":")
+        guard parts.count > 12 else { return raw }
+        let mid = parts.count / 2
+        let firstHalf = parts.prefix(mid).joined(separator: ":")
+        let secondHalf = parts.dropFirst(mid).joined(separator: ":")
+        return "\(firstHalf)\n\(secondHalf)"
     }
 
     var body: some View {
@@ -26,16 +37,35 @@ struct CaTrustGuideSheet: View {
                     }
 
                     if let fp = sessionState.activeSession?.caFingerprint, !fp.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
+                        let displayFingerprint = formattedFingerprintLines(fp)
+                        let prefersSingleLine = !displayFingerprint.contains("\n") && !dynamicTypeSize.isAccessibilitySize
+                        VStack(alignment: .leading, spacing: 6) {
                             Text(L10n.tr("ca_guide.fingerprint_label"))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            Text(fp)
-                                .font(.system(.caption, design: .monospaced))
-                                .padding(10)
+
+                            Button {
+                                UIPasteboard.general.string = fp
+                                copiedFingerprint = true
+                            } label: {
+                                HStack(alignment: .center, spacing: 10) {
+                                    Text(displayFingerprint)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(.primary)
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(prefersSingleLine ? 1 : nil)
+                                        .minimumScaleFactor(prefersSingleLine ? 0.85 : 1.0)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: copiedFingerprint ? "checkmark" : "doc.on.doc")
+                                        .font(.caption)
+                                        .foregroundColor(copiedFingerprint ? .green : .secondary)
+                                }
+                                .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color(UIColor.secondarySystemBackground))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .adaptiveCardSurface(cornerRadius: 12)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
 
@@ -47,11 +77,18 @@ struct CaTrustGuideSheet: View {
                         Button {
                             otaManager.downloadCaProfileInSafari()
                         } label: {
-                            Label(L10n.tr("ca_guide.step1.button"), systemImage: "safari.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 6) {
+                                Image(systemName: "safari.fill")
+                                Text(L10n.tr("ca_guide.step1.button"))
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.80)
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.regular)
                     }
 
                     stepCard(
@@ -76,7 +113,7 @@ struct CaTrustGuideSheet: View {
                                 await otaManager.verifyCaTrustAndProceed()
                             }
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 if otaManager.isCheckingTrust {
                                     ProgressView()
                                         .padding(.trailing, 4)
@@ -85,11 +122,14 @@ struct CaTrustGuideSheet: View {
                                 }
                                 Text(L10n.tr("ca_guide.verify_button"))
                                     .fontWeight(.semibold)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.80)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
                         }
                         .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
                         .tint(.green)
                         .disabled(otaManager.isCheckingTrust)
 
@@ -142,7 +182,6 @@ struct CaTrustGuideSheet: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(UIColor.secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .adaptiveCardSurface(cornerRadius: 14)
     }
 }

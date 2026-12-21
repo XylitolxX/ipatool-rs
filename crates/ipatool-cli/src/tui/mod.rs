@@ -2351,11 +2351,12 @@ async fn run_download_task(
             )
         };
         let Some(agent_res) = cancel_token
-            .run_until_cancelled(ipatool_core::ipa::patch::open_pkg_decrypter_with(
+            .run_until_cancelled(ipatool_core::ipa::patch::open_pkg_decrypter_with_cancel(
                 &http_for_agent,
                 &cache_dir_for_agent,
                 &hardware_id_for_agent,
                 &item,
+                Some(cancel_token.clone()),
             ))
             .await
         else {

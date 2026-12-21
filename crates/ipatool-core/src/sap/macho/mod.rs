@@ -34,6 +34,7 @@ const MAX_IMAGE_SPAN: u64 = 1 << 30;
 /// Somewhere for a loaded image to write bytes.
 pub trait Memory {
     fn map(&self, address: u64, size: u64) -> Result<(), ClientError>;
+    fn map_with_perms(&self, address: u64, size: u64, perms: u32) -> Result<(), ClientError>;
     fn write(&self, address: u64, data: &[u8]) -> Result<(), ClientError>;
 }
 
@@ -44,6 +45,7 @@ struct Segment {
     size: u64,
     file_offset: u64,
     file_size: u64,
+    initprot: u32,
 }
 
 pub struct Image {
@@ -380,7 +382,41 @@ impl Image {
             )));
         }
 
-        memory.map(loaded_base, span)?;
+        // Map per-segment W^X permissions whenever all loadable segments carry
+        // explicit Mach-O `initprot` bits and occupy disjoint page-aligned ranges.
+        // Keeping `__DATA` non-executable prevents Unicorn from running
+        // `notdirty_write` + TB page invalidation on every write to static data.
+        let mut ranges: Vec<(u64, u64, u32)> = Vec::new();
+        let mut can_map_per_segment = true;
+        for segment in self.loadable() {
+            let offset = segment.address - self.base;
+            let perms = segment.initprot & 0x7;
+            if !offset.is_multiple_of(PAGE_SIZE) || perms == 0 {
+                can_map_per_segment = false;
+                break;
+            }
+            let start = loaded_base + offset;
+            let size = segment.size.next_multiple_of(PAGE_SIZE);
+            ranges.push((start, size, perms));
+        }
+
+        if can_map_per_segment {
+            ranges.sort_by_key(|&(start, _, _)| start);
+            for pair in ranges.windows(2) {
+                if pair[0].0 + pair[0].1 > pair[1].0 {
+                    can_map_per_segment = false;
+                    break;
+                }
+            }
+        }
+
+        if can_map_per_segment {
+            for (start, size, perms) in ranges {
+                memory.map_with_perms(start, size, perms)?;
+            }
+        } else {
+            memory.map(loaded_base, span)?;
+        }
 
         for segment in self.loadable() {
             if segment.file_size == 0 {
@@ -463,6 +499,7 @@ fn parse_segment(body: &[u8]) -> Result<Segment, ClientError> {
         size: read_u64(body, 32)?,
         file_offset: read_u64(body, 40)?,
         file_size: read_u64(body, 48)?,
+        initprot: read_u32(body, 60)?,
     })
 }
 
@@ -648,13 +685,21 @@ mod tests {
     /// without an emulator.
     #[derive(Default)]
     struct Recorder {
-        mapped: std::cell::RefCell<Vec<(u64, u64)>>,
+        mapped: std::cell::RefCell<Vec<(u64, u64, u32)>>,
         written: std::cell::RefCell<u64>,
     }
 
     impl Memory for Recorder {
         fn map(&self, address: u64, size: u64) -> Result<(), ClientError> {
-            self.mapped.borrow_mut().push((address, size));
+            self.mapped
+                .borrow_mut()
+                .push((address, size, crate::sap::unicorn::PROT_ALL));
+
+            Ok(())
+        }
+
+        fn map_with_perms(&self, address: u64, size: u64, perms: u32) -> Result<(), ClientError> {
+            self.mapped.borrow_mut().push((address, size, perms));
 
             Ok(())
         }
@@ -666,6 +711,99 @@ mod tests {
         }
     }
 
+    /// Builds a minimal x86-64 Mach-O image containing only `LC_SEGMENT_64` commands.
+    fn synthetic_macho(segments: &[(&str, u64, u64, u32)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        // mach_header_64 (32 bytes)
+        buf.extend_from_slice(&MH_MAGIC_64.to_le_bytes());
+        buf.extend_from_slice(&CPU_TYPE_X86_64.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes()); // cpusubtype
+        buf.extend_from_slice(&6u32.to_le_bytes()); // MH_DYLIB
+        buf.extend_from_slice(&(segments.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&((segments.len() * SEGMENT_64_SIZE) as u32).to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes()); // flags
+        buf.extend_from_slice(&0u32.to_le_bytes()); // reserved
+
+        for &(name, vmaddr, vmsize, initprot) in segments {
+            let mut cmd = [0u8; SEGMENT_64_SIZE];
+            cmd[0..4].copy_from_slice(&LC_SEGMENT_64.to_le_bytes());
+            cmd[4..8].copy_from_slice(&(SEGMENT_64_SIZE as u32).to_le_bytes());
+            let name_bytes = name.as_bytes();
+            let copy_len = name_bytes.len().min(16);
+            cmd[8..8 + copy_len].copy_from_slice(&name_bytes[..copy_len]);
+            cmd[24..32].copy_from_slice(&vmaddr.to_le_bytes());
+            cmd[32..40].copy_from_slice(&vmsize.to_le_bytes());
+            // fileoff = 0, filesize = 0 (zero-filled segments avoid needing payload bytes)
+            cmd[56..60].copy_from_slice(&initprot.to_le_bytes()); // maxprot
+            cmd[60..64].copy_from_slice(&initprot.to_le_bytes()); // initprot
+            buf.extend_from_slice(&cmd);
+        }
+
+        buf
+    }
+
+    #[test]
+    fn loads_disjoint_segments_with_wx_permissions() {
+        use crate::sap::unicorn::{PROT_READ, PROT_RW, PROT_RX};
+
+        let raw = synthetic_macho(&[
+            ("__TEXT", 0x1_0000_0000, 0x1800, PROT_RX),
+            ("__DATA", 0x1_0000_2000, 0x1000, PROT_RW),
+            ("__LINKEDIT", 0x1_0000_3000, 0x0400, PROT_READ),
+        ]);
+        let mut image = Image::open("TestImage", &raw).expect("open synthetic Mach-O");
+        let base = 0x2_0000_0000;
+        image.relocate(base, |_| Ok(0)).expect("relocate");
+
+        let recorder = Recorder::default();
+        image.load(&recorder).expect("load");
+
+        assert_eq!(
+            *recorder.mapped.borrow(),
+            vec![
+                (base, 0x2000, PROT_RX),
+                (base + 0x2000, 0x1000, PROT_RW),
+                (base + 0x3000, 0x1000, PROT_READ),
+            ]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_single_mapping_when_initprot_is_zero() {
+        use crate::sap::unicorn::{PROT_ALL, PROT_RX};
+
+        let raw = synthetic_macho(&[
+            ("__TEXT", 0x1_0000_0000, 0x1000, PROT_RX),
+            ("__DATA", 0x1_0000_1000, 0x1000, 0),
+        ]);
+        let mut image = Image::open("ZeroProt", &raw).expect("open synthetic Mach-O");
+        let base = 0x2_0000_0000;
+        image.relocate(base, |_| Ok(0)).expect("relocate");
+
+        let recorder = Recorder::default();
+        image.load(&recorder).expect("load");
+
+        assert_eq!(*recorder.mapped.borrow(), vec![(base, 0x2000, PROT_ALL)]);
+    }
+
+    #[test]
+    fn falls_back_to_single_mapping_when_segments_overlap() {
+        use crate::sap::unicorn::{PROT_ALL, PROT_RW, PROT_RX};
+
+        let raw = synthetic_macho(&[
+            ("__TEXT", 0x1_0000_0000, 0x2000, PROT_RX),
+            ("__DATA", 0x1_0000_1000, 0x1000, PROT_RW),
+        ]);
+        let mut image = Image::open("Overlap", &raw).expect("open synthetic Mach-O");
+        let base = 0x2_0000_0000;
+        image.relocate(base, |_| Ok(0)).expect("relocate");
+
+        let recorder = Recorder::default();
+        image.load(&recorder).expect("load");
+
+        assert_eq!(*recorder.mapped.borrow(), vec![(base, 0x2000, PROT_ALL)]);
+    }
+
     /// Applies every fixup in the real images. `export` alone never touches the
     /// opcode streams, so this is what actually exercises the decoder: each
     /// fixup is bounds-checked against its segment's file data on the way
@@ -675,6 +813,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "downloads the Apple SAP assets"]
     async fn live_macho_relocates_and_loads_every_image() {
+        use crate::sap::unicorn::{PROT_EXEC, PROT_RX, PROT_WRITE};
+
         let client = crate::client::AppleClient::for_tests();
 
         let cache = std::env::temp_dir().join("ipatool-rs-sap-assets");
@@ -710,8 +850,27 @@ mod tests {
                 .unwrap_or_else(|e| panic!("load {name}: {e}"));
 
             let mapped = recorder.mapped.borrow();
-            assert_eq!(mapped.len(), 1, "{name} should map one span");
+            let loadable_count = image.loadable().count();
+            assert_eq!(
+                mapped.len(),
+                loadable_count,
+                "{name} should map each loadable segment individually"
+            );
             assert_eq!(mapped[0].0, base, "{name} mapped at the wrong base");
+            assert_eq!(mapped[0].2, PROT_RX, "{name} __TEXT should be RX");
+            for pair in mapped.windows(2) {
+                assert!(
+                    pair[0].0 + pair[0].1 <= pair[1].0,
+                    "{name} mapped segments should not overlap"
+                );
+            }
+            for &(addr, _size, perms) in mapped.iter() {
+                assert_ne!(
+                    perms & (PROT_WRITE | PROT_EXEC),
+                    PROT_WRITE | PROT_EXEC,
+                    "{name} segment at {addr:#x} violates W^X (perms={perms:#x})"
+                );
+            }
             assert!(*recorder.written.borrow() > 0, "{name} wrote nothing");
 
             // Relocation is one-shot; a second pass would double-apply rebases.

@@ -134,11 +134,29 @@ pub async fn open_pkg_decrypter(
     client: &AppleClient,
     item: &DownloadItem,
 ) -> Result<Option<crate::sap::machine::store_agent::StoreAgent>, IpaError> {
-    open_pkg_decrypter_with(
+    open_pkg_decrypter_with_cancel(
         client.http(),
         client.cache_dir(),
         client.hardware_id(),
         item,
+        None,
+    )
+    .await
+}
+
+/// Like [`open_pkg_decrypter`], interrupting blocking Unicorn VM initialization
+/// promptly via `uc_emu_stop` when `cancel` is triggered.
+pub async fn open_pkg_decrypter_cancellable(
+    client: &AppleClient,
+    item: &DownloadItem,
+    cancel: CancellationToken,
+) -> Result<Option<crate::sap::machine::store_agent::StoreAgent>, IpaError> {
+    open_pkg_decrypter_with_cancel(
+        client.http(),
+        client.cache_dir(),
+        client.hardware_id(),
+        item,
+        Some(cancel),
     )
     .await
 }
@@ -151,10 +169,23 @@ pub async fn open_pkg_decrypter_with(
     hardware_id: &[u8],
     item: &DownloadItem,
 ) -> Result<Option<crate::sap::machine::store_agent::StoreAgent>, IpaError> {
+    open_pkg_decrypter_with_cancel(http, cache_dir, hardware_id, item, None).await
+}
+
+/// Like [`open_pkg_decrypter_with`], forwarding `cancel` into Unicorn VM boot.
+pub async fn open_pkg_decrypter_with_cancel(
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    hardware_id: &[u8],
+    item: &DownloadItem,
+    cancel: Option<CancellationToken>,
+) -> Result<Option<crate::sap::machine::store_agent::StoreAgent>, IpaError> {
     let Some(dp_info) = mac_dp_info(&item.sinfs) else {
         return Ok(None);
     };
-    let agent = crate::sap::open_store_agent(http, cache_dir, hardware_id, &dp_info).await?;
+    let agent =
+        crate::sap::open_store_agent_cancellable(http, cache_dir, hardware_id, &dp_info, cancel)
+            .await?;
     Ok(Some(agent))
 }
 

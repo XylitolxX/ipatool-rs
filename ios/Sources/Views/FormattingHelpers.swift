@@ -106,6 +106,8 @@ enum Formatters {
     private static var currencyFormatters: [String: NumberFormatter] = [:]
     private static var currencyFormattersLocaleId: String = ""
     private static var flagEmojiCache: [String: String] = [:]
+    private static var flagRenderableCache: [String: Bool] = [:]
+    private static var countryLabelCache: [String: String] = [:]
     private static var countryDisplayCache: [String: String] = [:]
     private static var countryDisplayLocaleId: String = ""
 
@@ -179,6 +181,38 @@ enum Formatters {
         return iso8601Formatter.string(from: date)
     }
 
+    static func countryLabel(_ code: String) -> String {
+        let upper = code.uppercased()
+        let currentLocale = Locale.current
+        let localeId = currentLocale.identifier
+
+        lock.lock()
+        if countryDisplayLocaleId != localeId {
+            countryLabelCache.removeAll(keepingCapacity: true)
+            countryDisplayCache.removeAll(keepingCapacity: true)
+            countryDisplayLocaleId = localeId
+        }
+        if let cached = countryLabelCache[upper] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let resolved: String
+        if let localized = currentLocale.localizedString(forRegionCode: upper) {
+            resolved = "\(localized) (\(upper))"
+        } else {
+            resolved = upper
+        }
+
+        lock.lock()
+        if countryDisplayLocaleId == localeId {
+            countryLabelCache[upper] = resolved
+        }
+        lock.unlock()
+        return resolved
+    }
+
     static func countryDisplayName(_ code: String) -> String {
         let upper = code.uppercased()
         let currentLocale = Locale.current
@@ -186,6 +220,7 @@ enum Formatters {
 
         lock.lock()
         if countryDisplayLocaleId != localeId {
+            countryLabelCache.removeAll(keepingCapacity: true)
             countryDisplayCache.removeAll(keepingCapacity: true)
             countryDisplayLocaleId = localeId
         }
@@ -195,11 +230,14 @@ enum Formatters {
         }
         lock.unlock()
 
+        let label = countryLabel(upper)
         let resolved: String
-        if let localized = currentLocale.localizedString(forRegionCode: upper) {
-            resolved = "\(flagEmoji(for: upper)) \(localized) (\(upper))"
-        } else {
+        if label == upper {
             resolved = upper
+        } else if let flag = renderableFlagEmoji(for: upper) {
+            resolved = "\(flag) \(label)"
+        } else {
+            resolved = label
         }
 
         lock.lock()
@@ -208,6 +246,82 @@ enum Formatters {
         }
         lock.unlock()
         return resolved
+    }
+
+    /// Returns the regional flag emoji when the current iOS device renders a colored emoji
+    /// glyph for `countryCode`, or `nil` when the system font suppresses it into a monochrome
+    /// `.notdef` tofu box so callers can cleanly omit the broken placeholder.
+    static func renderableFlagEmoji(for countryCode: String) -> String? {
+        let upper = countryCode.uppercased()
+        guard !upper.isEmpty else { return nil }
+
+        lock.lock()
+        let cached = flagRenderableCache[upper]
+        lock.unlock()
+
+        let emoji = flagEmoji(for: upper)
+        guard emoji != "🌐" else { return nil }
+
+        if let cached {
+            return cached ? emoji : nil
+        }
+
+        let renderable = rendersChromaticGlyph(emoji)
+        lock.lock()
+        if flagRenderableCache.count < 512 {
+            flagRenderableCache[upper] = renderable
+        }
+        lock.unlock()
+        return renderable ? emoji : nil
+    }
+
+    private static func rendersChromaticGlyph(_ emoji: String) -> Bool {
+        let dimension = 16
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(
+            size: CGSize(width: dimension, height: dimension),
+            format: format
+        )
+        let image = renderer.image { _ in
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 13),
+            ]
+            (emoji as NSString).draw(
+                in: CGRect(x: 0, y: 0, width: dimension, height: dimension),
+                withAttributes: attrs
+            )
+        }
+        guard let cgImage = image.cgImage else { return false }
+
+        var pixels = [UInt8](repeating: 0, count: dimension * dimension * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: dimension,
+            height: dimension,
+            bitsPerComponent: 8,
+            bytesPerRow: dimension * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return false
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: dimension, height: dimension))
+
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = pixels[idx + 3]
+            guard alpha > 32 else { continue }
+            let r = Int(pixels[idx])
+            let g = Int(pixels[idx + 1])
+            let b = Int(pixels[idx + 2])
+            if max(r, max(g, b)) - min(r, min(g, b)) > 18 {
+                return true
+            }
+        }
+        return false
     }
 
     static func flagEmoji(for countryCode: String) -> String {
@@ -244,7 +358,7 @@ enum Formatters {
 
     static func packageBadgeLabel(platform: FfiPlatform, format: FfiPackageFormat) -> String {
         if format == .pkg || platform == .macos {
-            return L10n.tr("platform.badge.macos_pkg")
+            return L10n.tr("platform.macos")
         }
         return platform.localizedTitle
     }
@@ -333,19 +447,74 @@ struct PlaceholderHeroIcon: View {
 
 /// Vertically centers empty, loading, and error states on tall viewports while remaining
 /// scrollable in iPhone landscape or short iPad Stage Manager windows so content never clips.
-struct ScrollableCenteredPlaceholder<Content: View>: View {
+/// Uses a direct `ScrollView` + `containerRelativeFrame` on iOS 17+ so `NavigationStack` and
+/// `.searchable` track the scroll view's top safe-area inset natively without overlap.
+struct ScrollableCenteredPlaceholder<Header: View, Content: View>: View {
+    private let alignment: Alignment
+    private let minHeight: CGFloat
+    private let header: () -> Header
     private let content: () -> Content
 
-    init(@ViewBuilder content: @escaping () -> Content) {
+    init(
+        alignment: Alignment = .center,
+        minHeight: CGFloat = 180,
+        @ViewBuilder header: @escaping () -> Header,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.alignment = alignment
+        self.minHeight = minHeight
+        self.header = header
         self.content = content
     }
 
-    var body: some View {
-        GeometryReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
+    init(
+        alignment: Alignment = .center,
+        minHeight: CGFloat = 180,
+        @ViewBuilder content: @escaping () -> Content
+    ) where Header == EmptyView {
+        self.init(
+            alignment: alignment,
+            minHeight: minHeight,
+            header: { EmptyView() },
+            content: content
+        )
+    }
+
+    @ViewBuilder
+    private var innerBody: some View {
+        if Header.self == EmptyView.self {
+            content()
+                .readableContentWidth(maxWidth: 560)
+        } else {
+            VStack(spacing: 0) {
+                header()
+                Spacer(minLength: 16)
                 content()
                     .readableContentWidth(maxWidth: 560)
-                    .frame(maxWidth: .infinity, minHeight: max(proxy.size.height, 180))
+                Spacer(minLength: 24)
+            }
+        }
+    }
+
+    var body: some View {
+        if #available(iOS 17.0, *) {
+            ScrollView(.vertical, showsIndicators: false) {
+                innerBody
+                    .frame(maxWidth: .infinity)
+                    .containerRelativeFrame(.vertical, alignment: alignment) { height, _ in
+                        max(height, minHeight)
+                    }
+            }
+        } else {
+            GeometryReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    innerBody
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: max(proxy.size.height, minHeight),
+                            alignment: alignment
+                        )
+                }
             }
         }
     }
@@ -620,6 +789,12 @@ final class ArtworkImageCache: @unchecked Sendable {
     func cachedImage(for urlString: String) -> UIImage? {
         memoryCache.object(forKey: urlString as NSString)
     }
+
+    #if DEBUG
+    func preseed(image: UIImage, for urlString: String) {
+        memoryCache.setObject(image, forKey: urlString as NSString)
+    }
+    #endif
 
     func loadImage(for urlString: String) async -> UIImage? {
         if let hit = memoryCache.object(forKey: urlString as NSString) {

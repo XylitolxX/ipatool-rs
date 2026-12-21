@@ -21,6 +21,7 @@ final class ActiveDownloadTask: ObservableObject, Identifiable {
         case downloading
         case retrying(attempt: UInt32, maxRetries: UInt32)
         case patching
+        case initializingDecrypter
         case decrypting
         case paused
         case pausedFailed
@@ -40,6 +41,8 @@ final class ActiveDownloadTask: ObservableObject, Identifiable {
                 return L10n.fmt("download.stage.retrying", attempt, maxRetries)
             case .patching:
                 return L10n.tr("download.stage.patching")
+            case .initializingDecrypter:
+                return L10n.tr("download.stage.initializing_decrypter")
             case .decrypting:
                 return L10n.tr("download.stage.decrypting")
             case .paused:
@@ -145,6 +148,11 @@ final class ActiveDownloadTask: ObservableObject, Identifiable {
         isPaused || failureMessage != nil
     }
 
+    /// True while FairPlay `StoreAgent` is booting before chunk-level `.pkg` decryption starts.
+    var isInitializingDecrypter: Bool {
+        !isResumable && stageKind == .initializingDecrypter
+    }
+
     var displayedBytes: UInt64 {
         if !isResumable, let decryptTotal = decryptTotalBytes, decryptTotal > 0 {
             return decryptProgressBytes ?? 0
@@ -160,6 +168,9 @@ final class ActiveDownloadTask: ObservableObject, Identifiable {
     }
 
     var fractionCompleted: Double? {
+        if !isResumable && stageKind == .initializingDecrypter {
+            return nil
+        }
         guard let total = displayedTotalBytes, total > 0 else { return nil }
         return min(1.0, max(0.0, Double(displayedBytes) / Double(total)))
     }
@@ -332,12 +343,13 @@ final class ActiveDownloadTask: ObservableObject, Identifiable {
                 failureMessage: failureMessage
             )
         case let .decrypting(processedBytes, decryptTotal):
-            let nextProgress = decryptTotal > 0 ? processedBytes : decryptProgressBytes
-            let nextTotal = decryptTotal > 0 ? decryptTotal : decryptTotalBytes
+            let isInitializing = decryptTotal == 0
+            let nextProgress: UInt64? = isInitializing ? nil : processedBytes
+            let nextTotal: UInt64? = isInitializing ? nil : decryptTotal
             commitUIState(
                 publishImmediately: publishImmediately,
                 accountLabel: accountLabel,
-                stageKind: .decrypting,
+                stageKind: isInitializing ? .initializingDecrypter : .decrypting,
                 receivedBytes: receivedBytes,
                 totalBytes: totalBytes,
                 decryptProgressBytes: nextProgress,
@@ -515,29 +527,54 @@ private final class DownloadProgressBridge: FfiDownloadProgressCallback {
 }
 
 /// Lightweight toast banner state observed exclusively by `ToastBannerOverlay` in `RootTabView`,
-/// so showing feedback when queuing a download never re-renders any tab content.
+/// so showing feedback when queuing a download or surfacing a new release bubble never re-renders
+/// any tab content.
 @MainActor
 final class ToastBannerState: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var systemImage: String = "arrow.down.circle.fill"
+    @Published private(set) var actionLabel: String?
+    private var actionHandler: (() -> Void)?
     private var dismissTask: Task<Void, Never>?
+
+    var isInteractive: Bool {
+        actionHandler != nil
+    }
 
     func show(
         _ text: String,
         systemImage: String = "arrow.down.circle.fill",
-        durationNs: UInt64 = 1_800_000_000
+        durationNs: UInt64 = 1_800_000_000,
+        actionLabel: String? = nil,
+        action: (() -> Void)? = nil
     ) {
         dismissTask?.cancel()
         self.systemImage = systemImage
+        self.actionLabel = actionLabel
+        self.actionHandler = action
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
             self.message = text
         }
         dismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: durationNs)
             guard !Task.isCancelled, let self else { return }
-            withAnimation(.easeOut(duration: 0.22)) {
-                self.message = nil
-            }
+            self.dismiss()
+        }
+    }
+
+    func triggerAction() {
+        let handler = actionHandler
+        dismiss()
+        handler?()
+    }
+
+    func dismiss() {
+        dismissTask?.cancel()
+        dismissTask = nil
+        actionHandler = nil
+        actionLabel = nil
+        withAnimation(.easeOut(duration: 0.22)) {
+            self.message = nil
         }
     }
 }
@@ -589,6 +626,7 @@ private struct PersistedActiveDownload: Codable {
 final class AppStoreModel: ObservableObject {
     let core: IpatoolCore?
     let downloads: DownloadManager
+    let updateChecker: AppUpdateChecker
     let toast = ToastBannerState()
     @Published var startupError: String?
 
@@ -599,6 +637,7 @@ final class AppStoreModel: ObservableObject {
             }
         }
     }
+    @Published var shouldOpenAbout: Bool = false
     @Published var account: FfiAccountInfo?
     @Published var accounts: [FfiAccountInfo] = []
     @Published var deviceGuid: String = ""
@@ -626,6 +665,7 @@ final class AppStoreModel: ObservableObject {
     ]
 
     init() {
+        self.updateChecker = AppUpdateChecker()
         do {
             let initialized = try IpatoolCore(dataDirOverride: nil, cacheDirOverride: nil)
             self.core = initialized
@@ -657,12 +697,170 @@ final class AppStoreModel: ObservableObject {
             self.otaCaFingerprint = (try? initialized.otaCaFingerprint()) ?? ""
             Self.excludeDownloadsFromBackup()
             persistActiveDownloadsNow()
+            DiagnosticLogger.shared.log(
+                "Core ready: accounts=\(listedAccounts.count), activeRegion=\(current?.countryCode ?? "none"), restoredActive=\(restoredActive.count), completed=\(initialCompleted.count)",
+                level: .info,
+                category: "Core"
+            )
         } catch {
             self.core = nil
             self.downloads = DownloadManager()
-            self.startupError = Formatters.friendlyError(error)
+            let friendly = Formatters.friendlyError(error)
+            self.startupError = friendly
+            DiagnosticLogger.shared.log(
+                "Core initialization failed: \(error.localizedDescription)",
+                level: .error,
+                category: "Core"
+            )
         }
     }
+
+    func openAboutForUpdate() {
+        let needsTabSwitch = selectedTab != .account
+        selectedTab = .account
+        if needsTabSwitch {
+            DispatchQueue.main.async { [weak self] in
+                self?.shouldOpenAbout = true
+            }
+        } else {
+            shouldOpenAbout = true
+        }
+    }
+
+    func showUpdateToastBubble(for update: AppUpdateInfo, durationNs: UInt64 = 5_500_000_000) {
+        toast.show(
+            L10n.fmt("about.update.bubble_message", update.displayTag),
+            systemImage: "sparkles",
+            durationNs: durationNs,
+            actionLabel: L10n.tr("about.update.bubble_action"),
+            action: { [weak self] in
+                self?.openAboutForUpdate()
+            }
+        )
+    }
+
+    func checkForUpdatesOnLaunch() async {
+        // Brief delay so initial tab layout settles before surfacing any floating update bubble.
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        guard !Task.isCancelled else { return }
+        await updateChecker.checkOnLaunchIfNeeded { [weak self] update in
+            self?.showUpdateToastBubble(for: update)
+        }
+    }
+
+    #if DEBUG
+    init(uiFixture scene: UiFixtureScene) {
+        UiFixtureData.preseedArtworkIfNeeded()
+        self.core = nil
+        self.startupError = nil
+        self.storefronts = UiFixtureData.storefronts
+        self.selectedCountry = "US"
+        self.selectedPlatform = .iphone
+        self.deviceGuid = "A1B2C3D4E5F6"
+        self.otaCaFingerprint = UiFixtureData.sampleOtaSessionInfo.caFingerprint
+
+        switch scene {
+        case .aboutUpdate, .updateToast:
+            self.updateChecker = AppUpdateChecker(
+                fixtureUpdate: UiFixtureData.sampleAppUpdate,
+                unseen: true,
+                status: .updateAvailable(UiFixtureData.sampleAppUpdate)
+            )
+        case .aboutPage:
+            self.updateChecker = AppUpdateChecker(
+                fixtureUpdate: nil,
+                unseen: false,
+                status: .upToDate
+            )
+        default:
+            self.updateChecker = AppUpdateChecker(
+                fixtureUpdate: nil,
+                unseen: false,
+                status: .idle
+            )
+        }
+
+        if scene == .diagnosticsPage {
+            DiagnosticLogger.shared.installFixtureLines(UiFixtureData.sampleDiagnosticLogs)
+        } else {
+            DiagnosticLogger.shared.installFixtureLines(nil)
+        }
+
+        let signedOutScenes: Set<UiFixtureScene> = [.librarySignedOut, .accountSignedOut]
+        if signedOutScenes.contains(scene) {
+            self.account = nil
+            self.accounts = []
+            self.purchasedApps = []
+            self.hasLoadedPurchases = false
+        } else {
+            self.account = UiFixtureData.accounts[0]
+            self.accounts = UiFixtureData.accounts
+            self.purchasedApps = UiFixtureData.purchasedApps
+            self.hasLoadedPurchases = true
+        }
+
+        switch scene {
+        case .downloadsPopulated:
+            let active = UiFixtureData.makeActiveDownloads()
+            self.downloads = DownloadManager(
+                initialActive: active,
+                initialCompleted: UiFixtureData.completedDownloads,
+                initialCacheBytes: 184_549_376
+            )
+            self.downloads.setDownloadsTabVisible(true)
+            self.selectedTab = .downloads
+        case .downloadsEmpty:
+            self.downloads = DownloadManager(
+                initialActive: [],
+                initialCompleted: [],
+                initialCacheBytes: 0
+            )
+            self.downloads.setDownloadsTabVisible(true)
+            self.selectedTab = .downloads
+        case .librarySignedOut, .libraryPopulated:
+            self.downloads = DownloadManager(
+                initialActive: [],
+                initialCompleted: UiFixtureData.completedDownloads,
+                initialCacheBytes: 184_549_376
+            )
+            self.selectedTab = .library
+        case .accountSignedOut, .accountSignedIn, .aboutPage, .aboutUpdate, .diagnosticsPage:
+            self.downloads = DownloadManager(
+                initialActive: [],
+                initialCompleted: UiFixtureData.completedDownloads,
+                initialCacheBytes: 184_549_376
+            )
+            self.selectedTab = .account
+        case .caGuideSheet:
+            self.downloads = DownloadManager(
+                initialActive: [],
+                initialCompleted: UiFixtureData.completedDownloads,
+                initialCacheBytes: 184_549_376
+            )
+            self.selectedTab = .downloads
+        default:
+            self.downloads = DownloadManager(
+                initialActive: [],
+                initialCompleted: UiFixtureData.completedDownloads,
+                initialCacheBytes: 184_549_376
+            )
+            self.selectedTab = .search
+        }
+
+        if scene == .toastBanner {
+            self.toast.show(
+                L10n.fmt("download.toast.started", "Telegram Messenger"),
+                systemImage: "arrow.down.circle.fill",
+                durationNs: 60_000_000_000
+            )
+        } else if scene == .updateToast {
+            self.showUpdateToastBubble(
+                for: UiFixtureData.sampleAppUpdate,
+                durationNs: 60_000_000_000
+            )
+        }
+    }
+    #endif
 
     var cacheBytes: UInt64 {
         downloads.cacheBytes
@@ -922,12 +1120,26 @@ final class AppStoreModel: ObservableObject {
         defer {
             refreshCacheBytesInBackground()
         }
-        let info = try await core.login(email: email, password: password, authCode: authCode)
-        resetPurchasedApps()
-        account = info
-        accounts = core.listAccounts()
-        if !info.countryCode.isEmpty, selectedCountry != info.countryCode {
-            selectedCountry = info.countryCode
+        do {
+            let info = try await core.login(email: email, password: password, authCode: authCode)
+            resetPurchasedApps()
+            account = info
+            accounts = core.listAccounts()
+            if !info.countryCode.isEmpty, selectedCountry != info.countryCode {
+                selectedCountry = info.countryCode
+            }
+            DiagnosticLogger.shared.log(
+                "Sign-in succeeded (region=\(info.countryCode), totalAccounts=\(accounts.count))",
+                level: .info,
+                category: "Auth"
+            )
+        } catch {
+            DiagnosticLogger.shared.log(
+                "Sign-in failed (has2FA=\(authCode?.isEmpty == false)): \(error.localizedDescription)",
+                level: .warn,
+                category: "Auth"
+            )
+            throw error
         }
     }
 
@@ -944,7 +1156,17 @@ final class AppStoreModel: ObservableObject {
             if !switched.countryCode.isEmpty, selectedCountry != switched.countryCode {
                 selectedCountry = switched.countryCode
             }
+            DiagnosticLogger.shared.log(
+                "Switched active account (region=\(switched.countryCode))",
+                level: .info,
+                category: "Auth"
+            )
         } catch {
+            DiagnosticLogger.shared.log(
+                "Switch account failed: \(error.localizedDescription)",
+                level: .warn,
+                category: "Auth"
+            )
             alertMessage = Formatters.friendlyError(error)
         }
     }
@@ -1094,6 +1316,11 @@ final class AppStoreModel: ObservableObject {
             guard seq == purchasesSeq else { return }
             isLoadingPurchases = false
             purchasesError = Formatters.friendlyError(error)
+            DiagnosticLogger.shared.log(
+                "Load purchased apps failed: \(error.localizedDescription)",
+                level: .warn,
+                category: "Library"
+            )
         }
     }
 
@@ -1111,8 +1338,21 @@ final class AppStoreModel: ObservableObject {
                 persistActiveDownloadsNow()
             }
             refreshCacheBytesInBackground()
-            alertMessage = L10n.fmt("account.cache.cleared_message", Formatters.bytes(freed))
+            toast.show(
+                L10n.fmt("account.cache.cleared_message", Formatters.bytes(freed)),
+                systemImage: "checkmark.circle.fill"
+            )
+            DiagnosticLogger.shared.log(
+                "Cleared cache (freed=\(Formatters.bytes(freed)))",
+                level: .info,
+                category: "Storage"
+            )
         } catch {
+            DiagnosticLogger.shared.log(
+                "Clear cache failed: \(error.localizedDescription)",
+                level: .warn,
+                category: "Storage"
+            )
             alertMessage = Formatters.friendlyError(error)
         }
     }
@@ -1173,6 +1413,11 @@ final class AppStoreModel: ObservableObject {
         persistActiveDownloadsNow()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         toast.show(L10n.fmt("download.toast.started", app.name))
+        DiagnosticLogger.shared.log(
+            "Download started: bundleId=\(app.bundleId) appId=\(app.id) platform=\(platform) version=\(displayVer) region=\(activeAccount.countryCode)",
+            level: .info,
+            category: "Download"
+        )
 
         launchDownloadExecution(taskId: taskKey, cancelToken: token)
     }
@@ -1301,6 +1546,11 @@ final class AppStoreModel: ObservableObject {
                 persistActiveDownloadsNow()
                 reconcileCompletedDownloadsInBackground()
                 refreshCacheBytesInBackground()
+                DiagnosticLogger.shared.log(
+                    "Download completed: bundleId=\(bundleId) version=\(record.version) format=\(record.packageFormat) size=\(record.fileSize)",
+                    level: .info,
+                    category: "Download"
+                )
             } catch FfiError.Cancelled {
                 // Paused (the task stays for Resume) or removed (the task is gone already).
                 persistActiveDownloadsNow()
@@ -1308,6 +1558,11 @@ final class AppStoreModel: ObservableObject {
             } catch {
                 // Keep the task in `activeDownloads` with its persisted progress so the user can tap
                 // "Resume" after switching Wi-Fi / Cellular / VPN without losing downloaded bytes!
+                DiagnosticLogger.shared.log(
+                    "Download failed: bundleId=\(bundleId) platform=\(platform) error=\(error.localizedDescription)",
+                    level: .error,
+                    category: "Download"
+                )
                 if let failedTask = downloads.activeDownloads.first(where: {
                     $0.id == taskId && $0.cancelToken === cancelToken
                 }) {
@@ -1345,6 +1600,22 @@ final class AppStoreModel: ObservableObject {
                 }
             }
             return
+        }
+        switch stage {
+        case let .decrypting(processedBytes, totalBytes) where processedBytes == 0 && totalBytes == 0:
+            DiagnosticLogger.shared.log(
+                "Initializing FairPlay decrypter: bundleId=\(task.bundleId)",
+                level: .info,
+                category: "Download"
+            )
+        case let .retrying(attempt, maxRetries, _, _, reason):
+            DiagnosticLogger.shared.log(
+                "Download retry \(attempt)/\(maxRetries) for \(task.bundleId): \(reason)",
+                level: .warn,
+                category: "Download"
+            )
+        default:
+            break
         }
         let previousTotal = task.totalBytes
         task.applyProgressStage(stage, publishImmediately: downloads.isDownloadsTabVisible)

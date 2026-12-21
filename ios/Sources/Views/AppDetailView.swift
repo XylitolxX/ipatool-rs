@@ -35,6 +35,37 @@ struct AppDetailView: View {
         self._targetPlatform = State(initialValue: initialPlatform)
     }
 
+    #if DEBUG
+    init(
+        fixtureApp: FfiApp,
+        versionList: FfiVersionList?,
+        resolvedMetadata: [String: FfiVersionMetadata]
+    ) {
+        self.baseApp = fixtureApp
+        self.isPurchasedLibraryItem = false
+        self.ownedPlatforms = []
+        self.purchasedDateText = nil
+        self._targetPlatform = State(initialValue: fixtureApp.platform)
+        self._versionList = State(initialValue: versionList)
+        self._resolvedMetadata = State(initialValue: resolvedMetadata)
+    }
+
+    init(
+        fixturePurchasedApp: FfiPurchasedApp,
+        initialPlatform: FfiPlatform,
+        versionList: FfiVersionList?,
+        resolvedMetadata: [String: FfiVersionMetadata]
+    ) {
+        self.baseApp = fixturePurchasedApp.toFfiApp(platform: initialPlatform)
+        self.isPurchasedLibraryItem = true
+        self.ownedPlatforms = fixturePurchasedApp.platforms
+        self.purchasedDateText = fixturePurchasedApp.purchaseDate.map { String($0.prefix(10)) }
+        self._targetPlatform = State(initialValue: initialPlatform)
+        self._versionList = State(initialValue: versionList)
+        self._resolvedMetadata = State(initialValue: resolvedMetadata)
+    }
+    #endif
+
     private var app: FfiApp {
         var current = baseApp
         current.platform = targetPlatform
@@ -75,70 +106,17 @@ struct AppDetailView: View {
 
     private var headerCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 14) {
-                AppArtworkView(urlString: app.artworkUrl, size: 84)
-                    .equatable()
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(app.name)
-                        .font(.title3.weight(.bold))
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    PlatformBadgePill(
-                        platform: app.platform,
-                        packageFormat: app.platform == .macos ? .pkg : .ipa
-                    )
-                    .equatable()
-
-                    if isPurchasedLibraryItem {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.seal.fill")
-                                .font(.caption2)
-                            if let dateStr = purchasedDateText {
-                                Text(L10n.fmt("library.detail.owned_on_date", dateStr))
-                                    .font(.caption)
-                            } else {
-                                Text(L10n.tr("library.detail.owned_badge"))
-                                    .font(.caption)
-                            }
-                        }
-                        .foregroundColor(.green)
-                    }
-
-                    if let seller = app.sellerName {
-                        Text(seller)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-
-                    Button {
-                        UIPasteboard.general.string = app.bundleId
-                        store.alertMessage = L10n.fmt("detail.copied_bundle_id", app.bundleId)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(app.bundleId)
-                                .font(.system(.caption, design: .monospaced))
-                                .lineLimit(1)
-                            Image(systemName: "doc.on.doc")
-                                .font(.caption2)
-                        }
-                        .foregroundColor(.secondary)
-                    }
-
-                    Button {
-                        let rawId = String(app.id)
-                        UIPasteboard.general.string = rawId
-                        store.alertMessage = L10n.fmt("detail.copied_app_id", rawId)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(verbatim: "\(L10n.tr("detail.stat.app_id")) \(String(app.id))")
-                                .font(.system(.caption2, design: .monospaced))
-                                .lineLimit(1)
-                            Image(systemName: "doc.on.doc")
-                                .font(.caption2)
-                        }
-                        .foregroundColor(.secondary)
-                    }
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    AppArtworkView(urlString: app.artworkUrl, size: 78)
+                        .equatable()
+                    headerMetadataColumn
+                }
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    AppArtworkView(urlString: app.artworkUrl, size: 84)
+                        .equatable()
+                    headerMetadataColumn
                 }
             }
 
@@ -148,8 +126,79 @@ struct AppDetailView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(UIColor.secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .adaptiveCardSurface(cornerRadius: 16)
+    }
+
+    private var headerMetadataColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(app.name)
+                .font(.title3.weight(.bold))
+                .fixedSize(horizontal: false, vertical: true)
+
+            PlatformBadgePill(
+                platform: app.platform,
+                packageFormat: app.platform == .macos ? .pkg : .ipa
+            )
+            .equatable()
+
+            if isPurchasedLibraryItem {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.caption2)
+                    if let dateStr = purchasedDateText {
+                        Text(L10n.fmt("library.detail.owned_on_date", dateStr))
+                            .font(.caption)
+                    } else {
+                        Text(L10n.tr("library.detail.owned_badge"))
+                            .font(.caption)
+                    }
+                }
+                .foregroundColor(.green)
+            }
+
+            if let seller = app.sellerName {
+                Text(seller)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Button {
+                UIPasteboard.general.string = app.bundleId
+                store.toast.show(
+                    L10n.tr("detail.copied_bundle_id"),
+                    systemImage: "doc.on.doc.fill"
+                )
+            } label: {
+                HStack(spacing: 4) {
+                    Text(app.bundleId)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption2)
+                }
+                .foregroundColor(.secondary)
+            }
+
+            Button {
+                let rawId = String(app.id)
+                UIPasteboard.general.string = rawId
+                store.toast.show(
+                    L10n.tr("detail.copied_app_id"),
+                    systemImage: "doc.on.doc.fill"
+                )
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: "\(L10n.tr("detail.stat.app_id")) \(String(app.id))")
+                        .font(.system(.caption2, design: .monospaced))
+                        .lineLimit(1)
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption2)
+                }
+                .foregroundColor(.secondary)
+            }
+        }
     }
 
     @ViewBuilder
@@ -159,14 +208,18 @@ struct AppDetailView: View {
         let minOsValue = app.minimumOsVersion.map { "\(app.platform.osVersionPrefix) \($0)+" } ?? "—"
         let priceValue = Formatters.price(of: app)
 
-        let fourColumnRow = HStack(spacing: 12) {
+        let fourColumnRow = HStack(spacing: 0) {
             statPill(title: L10n.tr("detail.stat.version"), value: verValue)
-            Spacer(minLength: 4)
+                .frame(maxWidth: .infinity)
+            Divider().frame(height: 26)
             statPill(title: L10n.tr("detail.stat.size"), value: sizeValue)
-            Spacer(minLength: 4)
+                .frame(maxWidth: .infinity)
+            Divider().frame(height: 26)
             statPill(title: L10n.tr("detail.stat.min_os"), value: minOsValue)
-            Spacer(minLength: 4)
+                .frame(maxWidth: .infinity)
+            Divider().frame(height: 26)
             statPill(title: L10n.tr("detail.stat.price"), value: priceValue)
+                .frame(maxWidth: .infinity)
         }
 
         let twoByTwoGrid = VStack(spacing: 10) {
@@ -217,35 +270,24 @@ struct AppDetailView: View {
                     ForEach(FfiPlatform.allPlatforms, id: \.self) { plat in
                         let isSelected = targetPlatform == plat
                         let isOwned = ownedPlatforms.contains(plat)
-                        Button {
+                        AdaptiveFilterPill(
+                            title: plat.localizedTitle,
+                            systemImage: plat.systemImageName,
+                            isSelected: isSelected,
+                            showCheckmark: isOwned
+                        ) {
                             guard targetPlatform != plat else { return }
                             targetPlatform = plat
                             resetVersionState()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: plat.systemImageName)
-                                    .font(.caption.weight(.semibold))
-                                Text(plat.localizedTitle)
-                                    .font(.caption.weight(.semibold))
-                                if isOwned {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.caption2)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                isSelected
-                                    ? Color.accentColor
-                                    : Color.secondary.opacity(0.14)
-                            )
-                            .foregroundColor(isSelected ? .white : .primary)
-                            .clipShape(Capsule())
                         }
-                        .buttonStyle(.plain)
                     }
                 }
+                .padding(.leading, 14)
+                .padding(.trailing, 28)
+                .padding(.vertical, 1)
             }
+            .horizontalTrailingFade(width: 24)
+            .padding(.horizontal, -14)
 
             Text(L10n.tr("library.detail.target_platform_hint"))
                 .font(.caption2)
@@ -253,8 +295,7 @@ struct AppDetailView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(UIColor.secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .adaptiveCardSurface(cornerRadius: 16)
     }
 
     private var downloadLatestButtonTitle: String {
@@ -275,15 +316,18 @@ struct AppDetailView: View {
             Button {
                 store.startDownload(app: app, externalVersionId: nil, versionLabel: app.version)
             } label: {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle.fill")
                     Text(downloadLatestButtonTitle)
                         .fontWeight(.semibold)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.78)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
 
             if !app.platform.supportsLocalIosInstall {
                 HStack(alignment: .top, spacing: 6) {
@@ -312,7 +356,7 @@ struct AppDetailView: View {
                 Button {
                     claimFreeLicense()
                 } label: {
-                    HStack {
+                    HStack(spacing: 6) {
                         if isClaimingLicense {
                             ProgressView()
                                 .padding(.trailing, 4)
@@ -320,10 +364,14 @@ struct AppDetailView: View {
                             Image(systemName: "checkmark.seal")
                         }
                         Text(L10n.tr("detail.action.claim_free_license"))
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.82)
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .buttonBorderShape(.capsule)
                 .disabled(isClaimingLicense)
             }
         }
@@ -392,8 +440,7 @@ struct AppDetailView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(UIColor.secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .adaptiveCardSurface(cornerRadius: 16)
     }
 
     @ViewBuilder
@@ -410,8 +457,9 @@ struct AppDetailView: View {
                         .lineLimit(1)
                 } else {
                     Text(L10n.fmt("detail.versions.build_id", entry.externalVersionId))
-                        .font(.system(.subheadline, design: .monospaced))
+                        .font(.system(.footnote, design: .monospaced).weight(.semibold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
 
                 if entry.isLatest {
@@ -421,7 +469,7 @@ struct AppDetailView: View {
                         .fixedSize()
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.2))
+                        .background(Color.green.opacity(0.18))
                         .foregroundColor(.green)
                         .clipShape(Capsule())
                 }
@@ -434,7 +482,7 @@ struct AppDetailView: View {
                         .lineLimit(1)
                     if let date = meta?.releaseDate {
                         Text(String(date.prefix(10)))
-                            .font(.caption2)
+                            .font(.caption2.monospacedDigit())
                             .lineLimit(1)
                     }
                 }
@@ -442,7 +490,7 @@ struct AppDetailView: View {
             }
         }
 
-        let actionsGroup = HStack(spacing: 8) {
+        let actionsGroup = HStack(spacing: 6) {
             if meta == nil {
                 Button {
                     inspectSingleVersion(entry.externalVersionId)
@@ -452,11 +500,12 @@ struct AppDetailView: View {
                             .scaleEffect(0.75)
                     } else {
                         Text(L10n.tr("detail.versions.resolve_button"))
-                            .font(.caption)
+                            .font(.caption.weight(.medium))
                             .lineLimit(1)
                     }
                 }
                 .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
                 .controlSize(.small)
                 .fixedSize(horizontal: true, vertical: false)
                 .disabled(isInspecting)
@@ -479,6 +528,7 @@ struct AppDetailView: View {
                 .font(.caption.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
             .controlSize(.small)
             .fixedSize(horizontal: true, vertical: false)
         }
@@ -489,9 +539,8 @@ struct AppDetailView: View {
             actionsGroup
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(UIColor.systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(11)
+        .adaptiveNestedRowSurface(cornerRadius: 12)
     }
 
     private func textSection(title: String, content: String, alwaysExpanded: Bool) -> some View {
