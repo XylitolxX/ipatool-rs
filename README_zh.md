@@ -176,6 +176,7 @@ source <(ipatool completions bash)     # 或：zsh | ipatool completions fish | 
 ```
 
 **全局参数**：`--account <ACCOUNT>`、`--format <text|json>`、`--verbose`、`--non-interactive`。
+**终端色彩覆盖**：`IPATOOL_COLOR=auto|truecolor|256|16|none`（遵循 `NO_COLOR` 与 `CLICOLOR`）。
 
 </details>
 

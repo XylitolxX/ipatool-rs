@@ -3,12 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use crossterm::execute;
-use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::DefaultTerminal;
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -16,8 +11,10 @@ use ipatool_core::ipa::info::IpaMetadata;
 use ipatool_core::ota::{OtaEvent, OtaServer, OtaServerConfig};
 
 use crate::output::{self, OutputFormat};
+use crate::tui::TerminalSession;
 use crate::tui::event::{Event, EventHandler};
 use crate::tui::ota::{OtaUiState, render_ota_fullscreen};
+use crate::tui::theme::Theme;
 
 #[derive(Serialize)]
 struct InstallJsonOutput<'a> {
@@ -82,27 +79,12 @@ async fn run_interactive_tui(
     mut event_rx: UnboundedReceiver<OtaEvent>,
     once: bool,
 ) -> Result<()> {
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    if let Err(e) = execute!(stdout, EnterAlternateScreen) {
-        let _ = disable_raw_mode();
-        return Err(e.into());
-    }
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = match Terminal::new(backend) {
-        Ok(t) => t,
-        Err(e) => {
-            let _ = disable_raw_mode();
-            let _ = execute!(io::stdout(), LeaveAlternateScreen);
-            return Err(e.into());
-        }
+    let theme = Theme::detect();
+    let loop_res = {
+        let mut session =
+            TerminalSession::enter(&theme).context("failed to initialize terminal")?;
+        run_tui_loop(&mut session, &mut state, &mut event_rx, once, &theme).await
     };
-
-    let loop_res = run_tui_loop(&mut terminal, &mut state, &mut event_rx, once).await;
-
-    let _ = disable_raw_mode();
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
-    let _ = terminal.show_cursor();
 
     let completed = state.completed_count;
     let app_name = state.info().metadata.display_name.clone();
@@ -117,17 +99,18 @@ async fn run_interactive_tui(
 }
 
 async fn run_tui_loop(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut DefaultTerminal,
     state: &mut OtaUiState,
     event_rx: &mut UnboundedReceiver<OtaEvent>,
     once: bool,
+    theme: &Theme,
 ) -> Result<()> {
     let mut events = EventHandler::new();
     let mut needs_redraw = true;
 
     loop {
         if needs_redraw {
-            terminal.draw(|f| render_ota_fullscreen(f, state))?;
+            terminal.draw(|f| render_ota_fullscreen(f, state, theme))?;
             needs_redraw = false;
         }
 
@@ -144,20 +127,19 @@ async fn run_tui_loop(
                             needs_redraw = true;
                         }
                     }
-                    Event::Resize(_, _) | Event::Render => {
+                    Event::Key(_) => {}
+                    Event::Resize => {
                         needs_redraw = true;
                     }
-                    _ => {}
                 }
             }
             maybe_ota = event_rx.recv() => {
                 let Some(ota_ev) = maybe_ota else {
                     break;
                 };
-                let is_complete = matches!(ota_ev, OtaEvent::TransferComplete { .. });
-                state.apply_event(ota_ev);
+                let should_exit = apply_ota_batch(state, ota_ev, event_rx, once);
                 needs_redraw = true;
-                if once && is_complete {
+                if should_exit {
                     break;
                 }
             }
@@ -165,6 +147,28 @@ async fn run_tui_loop(
     }
 
     Ok(())
+}
+
+/// Applies an initial OTA event plus any already-queued events in one render batch, stopping
+/// immediately if `once` is enabled and a `TransferComplete` event is observed mid-batch.
+fn apply_ota_batch(
+    state: &mut OtaUiState,
+    first: OtaEvent,
+    event_rx: &mut UnboundedReceiver<OtaEvent>,
+    once: bool,
+) -> bool {
+    let mut should_exit = once && matches!(first, OtaEvent::TransferComplete { .. });
+    state.apply_event(first);
+    while !should_exit {
+        let Ok(next_ev) = event_rx.try_recv() else {
+            break;
+        };
+        if once && matches!(next_ev, OtaEvent::TransferComplete { .. }) {
+            should_exit = true;
+        }
+        state.apply_event(next_ev);
+    }
+    should_exit
 }
 
 async fn run_headless(
@@ -270,5 +274,79 @@ pub(crate) async fn stop_server(server: &OtaServer) {
     tokio::select! {
         _ = server.stopped() => {}
         _ = tokio::signal::ctrl_c() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use tokio::sync::mpsc;
+
+    use crate::tui::ota::OtaUiStage;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn apply_ota_batch_exits_when_transfer_complete_arrives_mid_batch_in_once_mode() {
+        let dir =
+            std::env::temp_dir().join(format!("ipatool_install_batch_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ipa_path = dir.join("demo.ipa");
+        {
+            let file = std::fs::File::create(&ipa_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            let mut info = plist::Dictionary::new();
+            info.insert(
+                "CFBundleIdentifier".into(),
+                plist::Value::String("com.test.batch".into()),
+            );
+            info.insert(
+                "CFBundleShortVersionString".into(),
+                plist::Value::String("1.0".into()),
+            );
+            info.insert(
+                "CFBundleDisplayName".into(),
+                plist::Value::String("Batch".into()),
+            );
+            let mut buf = Vec::new();
+            plist::to_writer_binary(&mut buf, &info).unwrap();
+            zip.start_file("Payload/Batch.app/Info.plist", opts)
+                .unwrap();
+            zip.write_all(&buf).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let mut cfg = OtaServerConfig::new(ipa_path, dir.join("ca"));
+        cfg.host = Some("127.0.0.1".into());
+        cfg.bind_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg.port = Some(0);
+        let (server, _server_rx) = OtaServer::start(cfg).await.unwrap();
+        let mut state = OtaUiState::new(server).unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(OtaEvent::TransferProgress {
+            sent: 512,
+            total: 1024,
+            bytes_per_sec: 1024,
+        })
+        .unwrap();
+        tx.send(OtaEvent::TransferComplete { total: 1024 }).unwrap();
+        tx.send(OtaEvent::LandingVisited).unwrap();
+
+        let first = rx.recv().await.unwrap();
+        let should_exit = apply_ota_batch(&mut state, first, &mut rx, true);
+        assert!(should_exit);
+        assert_eq!(state.stage, OtaUiStage::Completed { total: 1024 });
+        assert_eq!(state.completed_count, 1);
+        // Stopped draining right at TransferComplete; subsequent event remains queued.
+        assert!(matches!(rx.try_recv(), Ok(OtaEvent::LandingVisited)));
+
+        state.server.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

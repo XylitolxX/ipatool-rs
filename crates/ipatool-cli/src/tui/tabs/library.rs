@@ -1,30 +1,29 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 
 use ipatool_core::api::purchases::PurchasedApp;
 
 use crate::tui::app::{App_, InputMode};
-use crate::tui::theme;
+use crate::tui::slice_from_display_col;
+use crate::tui::theme::Theme;
 
 pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
-    let bg = Block::default().style(theme::base());
-    f.render_widget(bg, area);
+    let t = app.theme;
 
     if app.account.is_none() {
         let lines = vec![
             Line::from(""),
             Line::from(""),
-            Line::from(Span::styled("  Purchased Library", theme::title())),
+            Line::from(Span::styled("  Purchased Library", t.title)),
             Line::from(""),
             Line::from(Span::styled(
                 "  Log in on the Account tab to browse and download your purchased & delisted apps.",
-                theme::label(),
+                t.label,
             )),
         ];
-        f.render_widget(Paragraph::new(lines), area);
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
         return;
     }
 
@@ -35,6 +34,7 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
 }
 
 fn render_filter_bar(f: &mut Frame, app: &App_, area: Rect) {
+    let t = app.theme;
     let is_active = app.input_mode == InputMode::LibraryFilterInput;
     let filter_badge = match app.library_platform_filter {
         Some(p) => format!("[Filter: {}]", p.display_name()),
@@ -46,37 +46,41 @@ fn render_filter_bar(f: &mut Frame, app: &App_, area: Rect) {
     };
     let prefix_width = 2 + filter_badge.len() + 1 + target_badge.len() + 2;
 
-    let accent_bold = Style::default()
-        .fg(theme::ACCENT)
-        .add_modifier(Modifier::BOLD);
+    let avail_input_w = (area.width as usize).saturating_sub(prefix_width + 1);
+    let scroll = if is_active && avail_input_w > 0 {
+        app.library_filter_input.visual_scroll(avail_input_w)
+    } else {
+        0
+    };
 
     let input_text = app.library_filter_input.value();
+    let visible_input = slice_from_display_col(input_text, scroll);
     let display = if input_text.is_empty() && !is_active {
         Line::from(vec![
-            Span::styled("  ", theme::label()),
-            Span::styled(filter_badge, accent_bold),
-            Span::styled(" ", theme::label()),
-            Span::styled(target_badge, theme::value()),
+            Span::styled("  ", t.label),
+            Span::styled(filter_badge, t.accent_bold),
+            Span::styled(" ", t.label),
+            Span::styled(target_badge, t.value),
             Span::styled(
                 "  Filter purchased apps... (/ filter, f list filter, p target platform, r refresh)",
-                theme::input_placeholder(),
+                t.input_placeholder,
             ),
         ])
     } else {
         Line::from(vec![
-            Span::styled("  ", theme::label()),
-            Span::styled(filter_badge, accent_bold),
-            Span::styled(" ", theme::label()),
-            Span::styled(target_badge, theme::value()),
-            Span::styled("  ", theme::label()),
-            Span::styled(input_text, theme::input_active()),
+            Span::styled("  ", t.label),
+            Span::styled(filter_badge, t.accent_bold),
+            Span::styled(" ", t.label),
+            Span::styled(target_badge, t.value),
+            Span::styled("  ", t.label),
+            Span::styled(visible_input, t.input_active),
         ])
     };
 
     let border_style = if is_active {
-        theme::border_active()
+        t.border_active
     } else {
-        theme::border_dim()
+        t.border_dim
     };
 
     let input = Paragraph::new(display).block(
@@ -86,24 +90,37 @@ fn render_filter_bar(f: &mut Frame, app: &App_, area: Rect) {
     );
     f.render_widget(input, area);
 
-    if is_active {
-        let cx = (area.x + prefix_width as u16 + app.library_filter_input.visual_cursor() as u16)
+    if is_active && area.width > 0 {
+        let rel_cursor = app
+            .library_filter_input
+            .visual_cursor()
+            .saturating_sub(scroll);
+        let cx = area
+            .x
+            .saturating_add(prefix_width as u16)
+            .saturating_add(rel_cursor as u16)
             .min(area.x + area.width.saturating_sub(1));
         f.set_cursor_position((cx, area.y));
     }
 }
 
 fn render_content(f: &mut Frame, app: &mut App_, area: Rect) {
+    let t = app.theme;
     if app.library_is_loading && app.library_apps.is_empty() {
         let lines = vec![
             Line::from(""),
             Line::from(""),
             Line::from(Span::styled(
                 "  Loading purchased apps from App Store (including delisted apps)...",
-                theme::warning_style(),
+                t.warning,
             )),
         ];
-        f.render_widget(Paragraph::new(lines).alignment(Alignment::Left), area);
+        f.render_widget(
+            Paragraph::new(lines)
+                .alignment(Alignment::Left)
+                .wrap(Wrap { trim: false }),
+            area,
+        );
         return;
     }
 
@@ -115,10 +132,10 @@ fn render_content(f: &mut Frame, app: &mut App_, area: Rect) {
             Line::from(""),
             Line::from(Span::styled(
                 format!("  Failed to load purchased apps: {err}"),
-                theme::error_style(),
+                t.error,
             )),
             Line::from(""),
-            Line::from(Span::styled("  Press r to retry.", theme::label())),
+            Line::from(Span::styled("  Press r to retry.", t.label)),
         ];
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
         return;
@@ -128,14 +145,14 @@ fn render_content(f: &mut Frame, app: &mut App_, area: Rect) {
         let lines = vec![
             Line::from(""),
             Line::from(""),
-            Line::from(Span::styled("  Purchased Library", theme::title())),
+            Line::from(Span::styled("  Purchased Library", t.title)),
             Line::from(""),
             Line::from(Span::styled(
                 "  Press r to load apps owned by your Apple ID (including delisted apps).",
-                theme::label(),
+                t.label,
             )),
         ];
-        f.render_widget(Paragraph::new(lines), area);
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
         return;
     }
 
@@ -145,9 +162,9 @@ fn render_content(f: &mut Frame, app: &mut App_, area: Rect) {
             Line::from(""),
             Line::from(Span::styled(
                 "  No purchased apps found on this Apple ID.",
-                theme::label(),
+                t.label,
             )),
-            Line::from(Span::styled("  Press r to refresh.", theme::label())),
+            Line::from(Span::styled("  Press r to refresh.", t.label)),
         ];
         f.render_widget(Paragraph::new(lines), area);
         return;
@@ -160,10 +177,10 @@ fn render_content(f: &mut Frame, app: &mut App_, area: Rect) {
             Line::from(""),
             Line::from(Span::styled(
                 "  No purchased apps match the current filter (press / or f to adjust).",
-                theme::label(),
+                t.label,
             )),
         ];
-        f.render_widget(Paragraph::new(lines), area);
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
         return;
     }
 
@@ -175,6 +192,7 @@ fn render_content(f: &mut Frame, app: &mut App_, area: Rect) {
 }
 
 fn render_table(f: &mut Frame, app: &mut App_, filtered: &[usize], area: Rect) {
+    let t = app.theme;
     let header = Row::new(vec![
         Cell::from(format!(
             "  Name ({}/{})",
@@ -185,7 +203,7 @@ fn render_table(f: &mut Frame, app: &mut App_, filtered: &[usize], area: Rect) {
         Cell::from("Ver"),
         Cell::from("Platforms"),
     ])
-    .style(theme::table_header())
+    .style(t.table_header)
     .height(1);
 
     let rows: Vec<Row> = filtered
@@ -211,16 +229,17 @@ fn render_table(f: &mut Frame, app: &mut App_, filtered: &[usize], area: Rect) {
         ],
     )
     .header(header)
-    .row_highlight_style(theme::table_selected())
+    .row_highlight_style(t.table_selected)
     .highlight_symbol(" > ");
 
     f.render_stateful_widget(table, area, &mut app.library_table_state);
 }
 
 fn render_detail(f: &mut Frame, app: &App_, filtered: &[usize], area: Rect) {
+    let t = app.theme;
     let block = Block::default()
         .borders(Borders::LEFT)
-        .border_style(theme::border_dim());
+        .border_style(t.border_dim);
 
     let selected = app
         .library_table_state
@@ -230,7 +249,7 @@ fn render_detail(f: &mut Frame, app: &App_, filtered: &[usize], area: Rect) {
     let Some(selected) = selected else {
         let p = Paragraph::new(vec![
             Line::from(""),
-            Line::from(Span::styled("  Select a purchased app", theme::label())),
+            Line::from(Span::styled("  Select a purchased app", t.label)),
         ])
         .block(block);
         f.render_widget(p, area);
@@ -265,44 +284,37 @@ fn render_detail(f: &mut Frame, app: &App_, filtered: &[usize], area: Rect) {
         .map(|d| d.get(..10).unwrap_or(d))
         .unwrap_or("—");
 
-    let accent = Style::default()
-        .fg(theme::ACCENT)
-        .add_modifier(Modifier::BOLD);
-
     let mut action_spans = vec![
-        Span::styled("  d", accent),
+        Span::styled("  d", t.accent_bold),
         Span::styled(
             format!(" download .{}  ", target_plat.package_extension()),
-            theme::label(),
+            t.label,
         ),
-        Span::styled("v", accent),
-        Span::styled(" versions  ", theme::label()),
+        Span::styled("v", t.accent_bold),
+        Span::styled(" versions  ", t.label),
     ];
     if target_plat.supports_ios_ota_install() {
-        action_spans.push(Span::styled("i", accent));
-        action_spans.push(Span::styled(" install  ", theme::label()));
+        action_spans.push(Span::styled("i", t.accent_bold));
+        action_spans.push(Span::styled(" install  ", t.label));
     }
-    action_spans.push(Span::styled("p", accent));
-    action_spans.push(Span::styled(" target  ", theme::label()));
-    action_spans.push(Span::styled("f", accent));
-    action_spans.push(Span::styled(" filter  ", theme::label()));
-    action_spans.push(Span::styled("r", accent));
-    action_spans.push(Span::styled(" refresh", theme::label()));
+    action_spans.push(Span::styled("p", t.accent_bold));
+    action_spans.push(Span::styled(" target  ", t.label));
+    action_spans.push(Span::styled("f", t.accent_bold));
+    action_spans.push(Span::styled(" filter  ", t.label));
+    action_spans.push(Span::styled("r", t.accent_bold));
+    action_spans.push(Span::styled(" refresh", t.label));
 
     let lines = vec![
         Line::from(""),
-        Line::from(Span::styled(format!("  {}", selected.name), theme::title())),
-        Line::from(Span::styled(
-            "  Owned in Apple ID Library",
-            theme::success_style(),
-        )),
+        Line::from(Span::styled(format!("  {}", selected.name), t.title)),
+        Line::from(Span::styled("  Owned in Apple ID Library", t.success)),
         Line::from(""),
-        detail_line("  Target", &target_info),
-        detail_line("  Owned On", &owned_platforms),
-        detail_line("  Bundle", &selected.bundle_id),
-        detail_line("  Version", selected.version.as_deref().unwrap_or("—")),
-        detail_line("  App ID", &app_id_str),
-        detail_line("  Purchased", purchased_on),
+        detail_line("  Target", &target_info, &t),
+        detail_line("  Owned On", &owned_platforms, &t),
+        detail_line("  Bundle", &selected.bundle_id, &t),
+        detail_line("  Version", selected.version.as_deref().unwrap_or("—"), &t),
+        detail_line("  App ID", &app_id_str, &t),
+        detail_line("  Purchased", purchased_on, &t),
         Line::from(""),
         Line::from(action_spans),
     ];
@@ -322,9 +334,9 @@ fn format_platforms_short(app: &PurchasedApp) -> String {
         .join("/")
 }
 
-fn detail_line<'a>(label: &'a str, value: &'a str) -> Line<'a> {
+fn detail_line<'a>(label: &'a str, value: &'a str, theme: &Theme) -> Line<'a> {
     Line::from(vec![
-        Span::styled(format!("{label}: "), theme::label()),
-        Span::styled(value, theme::value()),
+        Span::styled(format!("{label}: "), theme.label),
+        Span::styled(value, theme.value),
     ])
 }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use tokio::task::JoinHandle;
@@ -11,7 +11,8 @@ use tui_input::Input;
 use ipatool_core::api::versions::{ListVersionsOutput, VersionMetadata};
 use ipatool_core::model::{App, Platform};
 
-use super::theme;
+use super::slice_from_display_col;
+use super::theme::Theme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionItem {
@@ -234,14 +235,14 @@ impl VersionPickerState {
     }
 }
 
-pub fn render_version_picker_modal(f: &mut Frame, picker: &mut VersionPickerState) {
+pub fn render_version_picker_modal(f: &mut Frame, picker: &mut VersionPickerState, theme: &Theme) {
     let screen = f.area();
     if screen.width < 12 || screen.height < 5 {
         return;
     }
 
     let desired_w = (screen.width * 78 / 100)
-        .clamp(56, 92)
+        .clamp(74, 92)
         .min(screen.width.saturating_sub(2));
     let desired_h = (screen.height * 78 / 100)
         .clamp(16, 30)
@@ -270,10 +271,10 @@ pub fn render_version_picker_modal(f: &mut Frame, picker: &mut VersionPickerStat
 
     let block = Block::default()
         .title(title)
-        .title_style(theme::title())
+        .title_style(theme.title)
         .borders(Borders::ALL)
-        .border_style(theme::border_active())
-        .style(theme::surface());
+        .border_style(theme.border_active)
+        .style(theme.surface);
 
     let inner = block.inner(modal_area);
     f.render_widget(block, modal_area);
@@ -289,7 +290,6 @@ pub fn render_version_picker_modal(f: &mut Frame, picker: &mut VersionPickerStat
             "No versions".to_string()
         };
         let p = Paragraph::new(compact)
-            .style(theme::surface())
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true });
         f.render_widget(p, inner);
@@ -303,55 +303,71 @@ pub fn render_version_picker_modal(f: &mut Frame, picker: &mut VersionPickerStat
     ])
     .split(inner);
 
-    render_filter_header(f, picker, chunks[0]);
-    let filtered_len = render_picker_body(f, picker, chunks[1]);
-    render_picker_footer(f, picker, filtered_len, chunks[2]);
+    render_filter_header(f, picker, chunks[0], theme);
+    let filtered_len = render_picker_body(f, picker, chunks[1], theme);
+    render_picker_footer(f, picker, filtered_len, chunks[2], theme);
 }
 
-fn render_filter_header(f: &mut Frame, picker: &VersionPickerState, area: Rect) {
+fn render_filter_header(f: &mut Frame, picker: &VersionPickerState, area: Rect, theme: &Theme) {
     let filter_val = picker.filter_input.value();
     let prefix = "  Filter: ";
+    let avail_w = (area.width as usize).saturating_sub(prefix.len() + 1);
+    let scroll = if picker.is_filtering && avail_w > 0 {
+        picker.filter_input.visual_scroll(avail_w)
+    } else {
+        0
+    };
     let line = if picker.is_filtering || !filter_val.is_empty() {
+        let vis = slice_from_display_col(filter_val, scroll);
         let mut spans = vec![
-            Span::styled(prefix, theme::label()),
-            Span::styled(filter_val, theme::input_active()),
+            Span::styled(prefix, theme.label),
+            Span::styled(vis, theme.input_active),
         ];
         if !picker.is_filtering {
-            spans.push(Span::styled("  (press / to edit)", theme::label()));
+            spans.push(Span::styled("  (press / to edit)", theme.label));
         }
         Line::from(spans)
     } else {
         let storefront_ver = picker.app.version.as_deref().unwrap_or("—");
         Line::from(vec![
-            Span::styled(format!("  {}", picker.app.bundle_id), theme::value()),
+            Span::styled(format!("  {}", picker.app.bundle_id), theme.value),
             Span::styled(
                 format!("  ·  Storefront: v{storefront_ver}  ·  Newest first"),
-                theme::label(),
+                theme.label,
             ),
         ])
     };
 
     let border_style = if picker.is_filtering {
-        theme::border_active()
+        theme.border_active
     } else {
-        theme::border_dim()
+        theme.border_dim
     };
 
-    let header = Paragraph::new(line).style(theme::surface()).block(
+    let header = Paragraph::new(line).block(
         Block::default()
             .borders(Borders::BOTTOM)
             .border_style(border_style),
     );
     f.render_widget(header, area);
 
-    if picker.is_filtering {
-        let cx = (area.x + prefix.len() as u16 + picker.filter_input.visual_cursor() as u16)
+    if picker.is_filtering && area.width > 0 {
+        let rel_cursor = picker.filter_input.visual_cursor().saturating_sub(scroll);
+        let cx = area
+            .x
+            .saturating_add(prefix.len() as u16)
+            .saturating_add(rel_cursor as u16)
             .min(area.x + area.width.saturating_sub(1));
         f.set_cursor_position((cx, area.y));
     }
 }
 
-fn render_picker_body(f: &mut Frame, picker: &mut VersionPickerState, area: Rect) -> usize {
+fn render_picker_body(
+    f: &mut Frame,
+    picker: &mut VersionPickerState,
+    area: Rect,
+    theme: &Theme,
+) -> usize {
     if picker.is_loading {
         let note = picker
             .loading_note
@@ -359,28 +375,23 @@ fn render_picker_body(f: &mut Frame, picker: &mut VersionPickerState, area: Rect
             .unwrap_or("Loading available versions from the App Store...");
         let lines = vec![
             Line::from(""),
-            Line::from(Span::styled(format!("  {note}"), theme::warning_style())),
+            Line::from(Span::styled(format!("  {note}"), theme.warning)),
         ];
-        f.render_widget(Paragraph::new(lines).style(theme::surface()), area);
+        f.render_widget(Paragraph::new(lines), area);
         return 0;
     }
 
     if let Some(ref err) = picker.error {
         let lines = vec![
             Line::from(""),
-            Line::from(Span::styled(format!("  {err}"), theme::error_style())),
+            Line::from(Span::styled(format!("  {err}"), theme.error)),
             Line::from(""),
             Line::from(Span::styled(
                 "  Press r to retry, or Esc to close.",
-                theme::label(),
+                theme.label,
             )),
         ];
-        f.render_widget(
-            Paragraph::new(lines)
-                .style(theme::surface())
-                .wrap(Wrap { trim: false }),
-            area,
-        );
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
         return 0;
     }
 
@@ -389,10 +400,10 @@ fn render_picker_body(f: &mut Frame, picker: &mut VersionPickerState, area: Rect
             Line::from(""),
             Line::from(Span::styled(
                 "  No historical versions found for this app.",
-                theme::label(),
+                theme.label,
             )),
         ];
-        f.render_widget(Paragraph::new(lines).style(theme::surface()), area);
+        f.render_widget(Paragraph::new(lines), area);
         return 0;
     }
 
@@ -405,10 +416,10 @@ fn render_picker_body(f: &mut Frame, picker: &mut VersionPickerState, area: Rect
                     "  No versions match \"{}\" (press / to edit filter).",
                     picker.filter_input.value()
                 ),
-                theme::label(),
+                theme.label,
             )),
         ];
-        f.render_widget(Paragraph::new(lines).style(theme::surface()), area);
+        f.render_widget(Paragraph::new(lines), area);
         return 0;
     }
 
@@ -418,30 +429,27 @@ fn render_picker_body(f: &mut Frame, picker: &mut VersionPickerState, area: Rect
         Cell::from("Version / Build"),
         Cell::from("Release Date"),
     ])
-    .style(theme::table_header())
+    .style(theme.table_header)
     .height(1);
 
     let rows: Vec<Row> = filtered
         .iter()
         .map(|&idx| {
             let item = &picker.versions[idx];
-            let rank_cell = Cell::from(Span::styled(format!(" #{}", item.rank), theme::label()));
-            let id_cell = Cell::from(Span::styled(
-                item.external_version_id.clone(),
-                theme::value(),
-            ));
+            let rank_cell = Cell::from(Span::styled(format!(" #{}", item.rank), theme.label));
+            let id_cell = Cell::from(Span::styled(item.external_version_id.clone(), theme.value));
 
             let meta = picker.resolved_meta.get(&item.external_version_id);
             let is_resolving = picker.meta_tasks.contains_key(&item.external_version_id);
             let resolve_err = picker.resolve_errors.get(&item.external_version_id);
 
-            let ver_line = format_version_cell(item, meta, is_resolving, resolve_err);
+            let ver_line = format_version_cell(item, meta, is_resolving, resolve_err, theme);
             let date_cell = match meta.and_then(|m| m.release_date.as_deref()) {
                 Some(d) => {
                     let short = d.get(..10).unwrap_or(d).to_string();
-                    Cell::from(Span::styled(short, theme::value()))
+                    Cell::from(Span::styled(short, theme.value))
                 }
-                None => Cell::from(Span::styled("—", theme::label())),
+                None => Cell::from(Span::styled("—", theme.label)),
             };
 
             Row::new(vec![rank_cell, id_cell, Cell::from(ver_line), date_cell])
@@ -458,8 +466,7 @@ fn render_picker_body(f: &mut Frame, picker: &mut VersionPickerState, area: Rect
         ],
     )
     .header(header)
-    .style(theme::surface())
-    .row_highlight_style(theme::table_selected())
+    .row_highlight_style(theme.table_selected)
     .highlight_symbol(" > ");
 
     f.render_stateful_widget(table, area, &mut picker.table_state);
@@ -471,11 +478,12 @@ fn format_version_cell(
     meta: Option<&ResolvedVersionMeta>,
     is_resolving: bool,
     resolve_err: Option<&String>,
+    theme: &Theme,
 ) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
 
     if is_resolving {
-        spans.push(Span::styled("resolving...", theme::warning_style()));
+        spans.push(Span::styled("resolving...", theme.warning));
     } else if let Some(m) = meta {
         match (
             m.bundle_short_version.as_deref(),
@@ -484,48 +492,45 @@ fn format_version_cell(
             (Some(short), Some(build)) if build != short => {
                 spans.push(Span::styled(
                     format!("v{short}"),
-                    theme::value().add_modifier(Modifier::BOLD),
+                    theme.value.add_modifier(Modifier::BOLD),
                 ));
-                spans.push(Span::styled(format!(" ({build})"), theme::label()));
+                spans.push(Span::styled(format!(" ({build})"), theme.label));
             }
             (Some(short), _) => {
                 spans.push(Span::styled(
                     format!("v{short}"),
-                    theme::value().add_modifier(Modifier::BOLD),
+                    theme.value.add_modifier(Modifier::BOLD),
                 ));
             }
             (None, Some(build)) => {
-                spans.push(Span::styled(format!("build {build}"), theme::value()));
+                spans.push(Span::styled(format!("build {build}"), theme.value));
             }
             (None, None) => {
-                spans.push(Span::styled("resolved (no version)", theme::label()));
+                spans.push(Span::styled("resolved (no version)", theme.label));
             }
         }
     } else if let Some(err) = resolve_err {
-        spans.push(Span::styled(err.clone(), theme::error_style()));
+        spans.push(Span::styled(err.clone(), theme.error));
     } else if let Some(ref initial) = item.initial_version_string {
         spans.push(Span::styled(
             format!("v{initial}"),
-            theme::value().add_modifier(Modifier::BOLD),
+            theme.value.add_modifier(Modifier::BOLD),
         ));
     } else if !item.is_latest {
-        spans.push(Span::styled("— (press m)", theme::label()));
+        spans.push(Span::styled("— (press m)", theme.label));
     }
 
     if item.is_latest {
         if !spans.is_empty() {
-            spans.push(Span::raw(" "));
+            spans.push(Span::styled(" ", theme.value));
         }
-        spans.push(Span::styled(
-            "[latest]",
-            theme::success_style().add_modifier(Modifier::BOLD),
-        ));
+        spans.push(Span::styled("[latest]", theme.success_bold));
         if meta.is_none()
             && !is_resolving
             && resolve_err.is_none()
             && item.initial_version_string.is_none()
         {
-            spans.push(Span::styled(" (m: meta)", theme::label()));
+            spans.push(Span::styled(" (m: meta)", theme.label));
         }
     }
 
@@ -537,36 +542,33 @@ fn render_picker_footer(
     picker: &VersionPickerState,
     filtered_len: usize,
     area: Rect,
+    theme: &Theme,
 ) {
-    let accent = Style::default()
-        .fg(theme::ACCENT)
-        .add_modifier(Modifier::BOLD);
-
     let mut spans = if picker.is_filtering {
         vec![
-            Span::styled("  Enter", accent),
-            Span::styled(" apply  ", theme::label()),
-            Span::styled("Esc", accent),
-            Span::styled(" clear filter", theme::label()),
+            Span::styled("  Enter", theme.accent_bold),
+            Span::styled(" apply  ", theme.label),
+            Span::styled("Esc", theme.accent_bold),
+            Span::styled(" clear filter", theme.label),
         ]
     } else {
         let mut s = vec![
-            Span::styled("  Enter/d", accent),
+            Span::styled("  Enter/d", theme.accent_bold),
             Span::styled(
                 format!(" download .{}  ", picker.platform.package_extension()),
-                theme::label(),
+                theme.label,
             ),
         ];
         if picker.platform.supports_ios_ota_install() {
-            s.push(Span::styled("i", accent));
-            s.push(Span::styled(" OTA install  ", theme::label()));
+            s.push(Span::styled("i", theme.accent_bold));
+            s.push(Span::styled(" OTA  ", theme.label));
         }
-        s.push(Span::styled("m", accent));
-        s.push(Span::styled(" resolve  ", theme::label()));
-        s.push(Span::styled("/", accent));
-        s.push(Span::styled(" filter  ", theme::label()));
-        s.push(Span::styled("Esc", accent));
-        s.push(Span::styled(" close", theme::label()));
+        s.push(Span::styled("m", theme.accent_bold));
+        s.push(Span::styled(" resolve  ", theme.label));
+        s.push(Span::styled("/", theme.accent_bold));
+        s.push(Span::styled(" filter  ", theme.label));
+        s.push(Span::styled("Esc", theme.accent_bold));
+        s.push(Span::styled(" close", theme.label));
         s
     };
 
@@ -577,14 +579,11 @@ fn render_picker_footer(
         if (area.width as usize) > left_width + right.len() {
             let pad = (area.width as usize) - left_width - right.len();
             spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(right, theme::label()));
+            spans.push(Span::styled(right, theme.label));
         }
     }
 
-    f.render_widget(
-        Paragraph::new(Line::from(spans)).style(theme::surface()),
-        area,
-    );
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]
@@ -745,8 +744,9 @@ mod tests {
         let mut picker = VersionPickerState::new(1, sample_app(), Platform::IPhone, true);
         picker.loading_note = Some("Claiming free license for WeChat...".into());
 
+        let theme = Theme::TRUE_COLOR;
         let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        term.draw(|f| render_version_picker_modal(f, &mut picker))
+        term.draw(|f| render_version_picker_modal(f, &mut picker, &theme))
             .unwrap();
         let loading_screen: String = term
             .backend()
@@ -760,7 +760,7 @@ mod tests {
         // Error state
         picker.is_loading = false;
         picker.error = Some("network timeout".into());
-        term.draw(|f| render_version_picker_modal(f, &mut picker))
+        term.draw(|f| render_version_picker_modal(f, &mut picker, &theme))
             .unwrap();
         let err_screen: String = term
             .backend()
@@ -788,7 +788,7 @@ mod tests {
         picker.is_filtering = true;
         picker.clamp_selection();
 
-        term.draw(|f| render_version_picker_modal(f, &mut picker))
+        term.draw(|f| render_version_picker_modal(f, &mut picker, &theme))
             .unwrap();
         let loaded_screen: String = term
             .backend()
@@ -808,7 +808,7 @@ mod tests {
         for (w, h) in [(32, 9), (16, 6), (8, 3)] {
             let mut small = Terminal::new(TestBackend::new(w, h)).unwrap();
             small
-                .draw(|f| render_version_picker_modal(f, &mut picker))
+                .draw(|f| render_version_picker_modal(f, &mut picker, &theme))
                 .unwrap();
         }
         picker.abort_tasks();

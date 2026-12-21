@@ -810,3 +810,56 @@ fn auth_login_preflights_alias_conflict_before_password_prompt_and_allows_countr
     assert!(search_help_text.contains("--country"));
     assert!(search_help_text.contains("storefront"));
 }
+
+#[test]
+fn non_tty_tui_invocation_fails_cleanly_and_verbose_logs_go_to_stderr() {
+    let sb = CliSandbox::new("tui-tty-and-logs");
+    sb.seed_account(
+        "1001",
+        "alice@example.com",
+        "Alice US",
+        "143441-1,29",
+        Some("us"),
+        true,
+    );
+
+    // Bare `ipatool` with piped/null stdio refuses raw-mode TUI cleanly with an actionable hint.
+    let non_tty = sb.run(&[]);
+    assert!(!non_tty.status.success());
+    assert!(stdout_str(&non_tty).is_empty());
+    assert!(
+        stderr_str(&non_tty).contains("interactive terminal"),
+        "expected interactive terminal hint on stderr, got: {}",
+        stderr_str(&non_tty)
+    );
+
+    // Explicit `--non-interactive` without a subcommand reports a specific flag error.
+    let non_interactive = sb.run(&["--non-interactive"]);
+    assert!(!non_interactive.status.success());
+    assert!(stdout_str(&non_interactive).is_empty());
+    assert!(
+        stderr_str(&non_interactive).contains("--non-interactive"),
+        "expected --non-interactive hint on stderr, got: {}",
+        stderr_str(&non_interactive)
+    );
+
+    // `--verbose --format json` keeps stdout pure valid JSON by routing tracing logs to stderr.
+    let verbose_json = sb.run(&[
+        "--verbose",
+        "--keychain-passphrase",
+        "legacy",
+        "auth",
+        "info",
+        "--format",
+        "json",
+    ]);
+    assert!(verbose_json.status.success());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout_str(&verbose_json)).expect("stdout must remain pure JSON");
+    assert_eq!(parsed["id"], "1001");
+    assert!(
+        stderr_str(&verbose_json).contains("deprecated"),
+        "expected tracing warning on stderr, got: {}",
+        stderr_str(&verbose_json)
+    );
+}

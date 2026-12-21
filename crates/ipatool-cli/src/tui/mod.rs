@@ -7,22 +7,22 @@ pub mod tabs;
 pub mod theme;
 pub mod versions;
 
+use std::cell::Cell;
 use std::collections::HashSet;
-use std::io;
+use std::io::{self, IsTerminal};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 
 use anyhow::{Context, Result};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
-use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
-use ratatui::Terminal;
+use crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::{DefaultTerminal, Terminal};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -40,9 +40,114 @@ use crate::data_dir;
 use self::action::Action;
 use self::app::{ActiveTab, App_, DownloadStage, InputMode};
 use self::event::{Event, EventHandler};
+use self::theme::Theme;
 use self::versions::{ResolvedVersionMeta, VersionPickerState};
 
-pub async fn run(account_selector: Option<&str>) -> Result<()> {
+static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PANIC_HOOK: Once = Once::new();
+
+thread_local! {
+    static OWNS_TUI: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn is_tui_active() -> bool {
+    TUI_ACTIVE.load(Ordering::Relaxed)
+}
+
+fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // Only restore the terminal when the thread owning the active TUI session panics;
+            // caught panics in background tokio workers must not tear down an active TUI session.
+            if OWNS_TUI.get() && TUI_ACTIVE.swap(false, Ordering::SeqCst) {
+                ratatui::restore();
+            }
+            prev(info);
+        }));
+    });
+}
+
+/// RAII terminal guard for raw-mode and alternate-screen lifecycle management.
+///
+/// Installs a single process-wide panic hook scoped to the TUI-owning thread, synchronizes
+/// Crossterm's color policy with the detected [`Theme`], clears the alternate screen on entry,
+/// silences TTY stderr tracing while active, and guarantees single-shot restoration on return,
+/// error, or panic without enabling unhandled mouse capture (preserving native drag-to-copy).
+pub(crate) struct TerminalSession {
+    terminal: DefaultTerminal,
+}
+
+impl TerminalSession {
+    pub fn enter(theme: &Theme) -> io::Result<Self> {
+        theme.sync_crossterm_color_policy();
+        install_panic_hook();
+        TUI_ACTIVE.store(true, Ordering::SeqCst);
+        if let Err(err) = enable_raw_mode() {
+            TUI_ACTIVE.store(false, Ordering::SeqCst);
+            return Err(err);
+        }
+        OWNS_TUI.set(true);
+        if let Err(err) = execute!(io::stdout(), EnterAlternateScreen) {
+            OWNS_TUI.set(false);
+            TUI_ACTIVE.store(false, Ordering::SeqCst);
+            let _ = disable_raw_mode();
+            return Err(err);
+        }
+        let mut terminal = match Terminal::new(CrosstermBackend::new(io::stdout())) {
+            Ok(t) => t,
+            Err(err) => {
+                OWNS_TUI.set(false);
+                TUI_ACTIVE.store(false, Ordering::SeqCst);
+                let _ = ratatui::try_restore();
+                return Err(err);
+            }
+        };
+        if let Err(err) = terminal.clear() {
+            OWNS_TUI.set(false);
+            TUI_ACTIVE.store(false, Ordering::SeqCst);
+            let _ = ratatui::try_restore();
+            return Err(err);
+        }
+        Ok(Self { terminal })
+    }
+}
+
+impl Deref for TerminalSession {
+    type Target = DefaultTerminal;
+
+    fn deref(&self) -> &Self::Target {
+        &self.terminal
+    }
+}
+
+impl DerefMut for TerminalSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.terminal
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        OWNS_TUI.set(false);
+        if TUI_ACTIVE.swap(false, Ordering::SeqCst) {
+            ratatui::restore();
+        }
+    }
+}
+
+pub async fn run(account_selector: Option<&str>, non_interactive: bool) -> Result<()> {
+    if non_interactive {
+        anyhow::bail!(
+            "cannot run interactive TUI with --non-interactive; run `ipatool --help` for CLI subcommands"
+        );
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        anyhow::bail!(
+            "TUI mode requires an interactive terminal; run `ipatool --help` for CLI subcommands"
+        );
+    }
+
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).ok();
     let machine = ipatool_core::guid::generate_machine_identity_in(&data_dir)
@@ -86,21 +191,11 @@ pub async fn run(account_selector: Option<&str>) -> Result<()> {
         Some(downloads_path),
     )?;
 
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
-    let result = run_loop(&mut terminal, &mut app, action_rx).await;
-
-    disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
-    terminal.show_cursor()?;
+    let result = {
+        let mut session =
+            TerminalSession::enter(&app.theme).context("failed to initialize terminal")?;
+        run_loop(&mut session, &mut app, action_rx).await
+    };
 
     // Let the device finish receiving from a session that is still open or was just closed.
     if let Some((_, ota)) = app.ota_session.take() {
@@ -114,12 +209,11 @@ pub async fn run(account_selector: Option<&str>) -> Result<()> {
 }
 
 async fn run_loop(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut DefaultTerminal,
     app: &mut App_,
     mut action_rx: mpsc::UnboundedReceiver<Action>,
 ) -> Result<()> {
     let mut events = EventHandler::new();
-    let mut needs_redraw = true;
 
     loop {
         if app.should_quit {
@@ -128,30 +222,31 @@ async fn run_loop(
             break;
         }
 
-        if needs_redraw {
-            terminal.draw(|f| ui(f, app))?;
-            needs_redraw = false;
-        }
+        terminal.draw(|f| ui(f, app))?;
 
         tokio::select! {
             event = events.next() => {
                 match event? {
                     Event::Key(key) => {
                         handler::handle_key(app, key);
-                        needs_redraw = true;
+                        while let Ok(pending) = action_rx.try_recv() {
+                            process_action(app, pending).await;
+                            if app.should_quit {
+                                break;
+                            }
+                        }
                     }
-                    Event::Tick => {}
-                    Event::Render => {
-                        needs_redraw = true;
-                    }
-                    Event::Resize(_, _) => {
-                        needs_redraw = true;
-                    }
+                    Event::Resize => {}
                 }
             }
             Some(action) = action_rx.recv() => {
                 process_action(app, action).await;
-                needs_redraw = true;
+                while !app.should_quit {
+                    let Ok(pending) = action_rx.try_recv() else {
+                        break;
+                    };
+                    process_action(app, pending).await;
+                }
             }
         }
     }
@@ -173,7 +268,6 @@ async fn process_action(app: &mut App_, action: Action) {
             }
             app.should_quit = true;
         }
-        Action::Tick | Action::Render => {}
         Action::SwitchTab(tab) => {
             app.pending_revoke_account = None;
             app.active_tab = tab;
@@ -1556,7 +1650,8 @@ fn find_saved_ipa_by_version_id(
 }
 
 fn ui(f: &mut ratatui::Frame, app: &mut App_) {
-    let bg = Block::default().style(theme::base());
+    let t = app.theme;
+    let bg = Block::default().style(t.base);
     f.render_widget(bg, f.area());
 
     let chunks = Layout::vertical([
@@ -1571,29 +1666,30 @@ fn ui(f: &mut ratatui::Frame, app: &mut App_) {
     render_status_bar(f, app, chunks[2]);
 
     if let InputMode::Popup(ref msg) = app.input_mode {
-        render_popup(f, msg);
+        render_popup(f, msg, &t);
     } else if app.input_mode == InputMode::OtaInstall
         && let Some((_, ref state)) = app.ota_session
     {
-        ota::render_ota_modal(f, state);
+        ota::render_ota_modal(f, state, &t);
     } else if app.input_mode == InputMode::VersionPicker
         && let Some(ref mut picker) = app.version_picker
     {
-        versions::render_version_picker_modal(f, picker);
+        versions::render_version_picker_modal(f, picker, &t);
     }
 }
 
 fn render_tabs(f: &mut ratatui::Frame, app: &App_, area: Rect) {
-    let mut spans = vec![Span::styled(" ", theme::tab_inactive())];
+    let t = app.theme;
+    let mut spans = vec![Span::styled(" ", t.tab_inactive)];
 
     for tab in &ActiveTab::ALL {
         let label = format!(" {} ", tab.title());
         if *tab == app.active_tab {
-            spans.push(Span::styled(label, theme::tab_active()));
+            spans.push(Span::styled(label, t.tab_active));
         } else {
-            spans.push(Span::styled(label, theme::tab_inactive()));
+            spans.push(Span::styled(label, t.tab_inactive));
         }
-        spans.push(Span::styled(" ", theme::tab_inactive()));
+        spans.push(Span::styled(" ", t.tab_inactive));
     }
 
     let country = &app.search_country;
@@ -1603,17 +1699,14 @@ fn render_tabs(f: &mut ratatui::Frame, app: &App_, area: Rect) {
     } else {
         format!("[{plat}] [{country}] [Guest] ")
     };
-    let hint_span = Span::styled(right_hint, theme::label());
+    let hint_span = Span::styled(right_hint, t.label);
     let hint_width = hint_span.width() as u16;
     let remaining = area
         .width
         .saturating_sub(spans.iter().map(|s| s.width() as u16).sum::<u16>());
     if remaining > hint_width {
         let pad = remaining - hint_width;
-        spans.push(Span::styled(
-            " ".repeat(pad as usize),
-            theme::tab_inactive(),
-        ));
+        spans.push(Span::styled(" ".repeat(pad as usize), t.tab_inactive));
         spans.push(hint_span);
     }
 
@@ -1722,40 +1815,162 @@ fn render_status_bar(f: &mut ratatui::Frame, app: &App_, area: Rect) {
         }
     };
 
-    let mut spans = vec![Span::styled(
-        format!(" {} ", app.status_message),
-        theme::status_bar(),
-    )];
-
-    let status_len: usize = spans.iter().map(|s| s.width()).sum();
-    let keys_len: usize = keys.iter().map(|(k, d)| k.len() + d.len() + 3).sum();
-    let pad = area.width.saturating_sub((status_len + keys_len) as u16) as usize;
-    spans.push(Span::styled(" ".repeat(pad), theme::status_bar()));
-
-    for (key, desc) in keys {
-        spans.push(Span::styled(format!(" {key}"), theme::status_key()));
-        spans.push(Span::styled(format!(" {desc}"), theme::status_desc()));
+    if area.width == 0 || area.height == 0 {
+        return;
     }
 
-    let bar = Paragraph::new(Line::from(spans));
+    let t = app.theme;
+    let total_w = area.width as usize;
+
+    let key_pair_width =
+        |(k, d): &(&str, &str)| -> usize { Span::raw(*k).width() + Span::raw(*d).width() + 2 };
+    let all_keys_w: usize = keys.iter().map(key_pair_width).sum::<usize>() + 1;
+
+    let raw_status = app.status_message.trim();
+    let full_status = if raw_status.is_empty() {
+        " ".to_string()
+    } else {
+        format!(" {raw_status} ")
+    };
+    let full_status_w = Span::raw(&full_status).width();
+
+    // Fit key hints within the budget available on the right, preserving the trailing navigation
+    // hint (`Tab` / `Esc`) on narrow 80x24 terminals whenever possible. When a short status message
+    // fits easily, grant the entire remaining width to key hints before falling back to the 45%
+    // floor for long status messages.
+    let keys_budget = if full_status_w + all_keys_w <= total_w {
+        all_keys_w
+    } else if raw_status.is_empty() {
+        total_w.saturating_sub(1)
+    } else {
+        all_keys_w.min(
+            total_w
+                .saturating_sub(full_status_w)
+                .max((total_w * 45) / 100),
+        )
+    };
+
+    let selected_keys: Vec<(&str, &str)> = if all_keys_w <= keys_budget {
+        keys.to_vec()
+    } else if keys.is_empty() || keys_budget <= 1 {
+        Vec::new()
+    } else {
+        let mut chosen = Vec::new();
+        let mut used = 1usize; // trailing space
+        let last = keys.last().copied();
+        let reserve_last = last
+            .filter(|pair| keys.len() > 1 && used + key_pair_width(pair) <= keys_budget)
+            .map(|pair| key_pair_width(&pair))
+            .unwrap_or(0);
+
+        let head_slice = if reserve_last > 0 {
+            &keys[..keys.len() - 1]
+        } else {
+            keys
+        };
+        for &pair in head_slice {
+            let pw = key_pair_width(&pair);
+            if used + pw + reserve_last <= keys_budget {
+                chosen.push(pair);
+                used += pw;
+            }
+        }
+        if reserve_last > 0
+            && let Some(tail) = last
+        {
+            chosen.push(tail);
+        }
+        chosen
+    };
+
+    let actual_keys_w: usize = if selected_keys.is_empty() {
+        0
+    } else {
+        selected_keys.iter().map(key_pair_width).sum::<usize>() + 1
+    };
+    let status_budget = total_w.saturating_sub(actual_keys_w);
+    let status_text = truncate_to_display_width(&full_status, status_budget);
+    let status_w = Span::raw(&status_text).width();
+
+    let mut spans = Vec::with_capacity(selected_keys.len() * 2 + 2);
+    if !status_text.is_empty() {
+        spans.push(Span::styled(status_text, t.status_bar));
+    }
+    let pad = total_w.saturating_sub(status_w + actual_keys_w);
+    if pad > 0 {
+        spans.push(Span::styled(" ".repeat(pad), t.status_bar));
+    }
+    for (key, desc) in selected_keys {
+        spans.push(Span::styled(format!(" {key}"), t.status_key));
+        spans.push(Span::styled(format!(" {desc}"), t.status_desc));
+    }
+
+    let bar = Paragraph::new(Line::from(spans)).style(t.status_bar);
     f.render_widget(bar, area);
 }
 
-fn render_popup(f: &mut ratatui::Frame, msg: &str) {
+pub(crate) fn slice_from_display_col(s: &str, skip_cols: usize) -> &str {
+    if skip_cols == 0 || s.is_empty() {
+        return s;
+    }
+    let mut skipped = 0usize;
+    for (byte_idx, ch) in s.char_indices() {
+        if skipped >= skip_cols {
+            return &s[byte_idx..];
+        }
+        let mut buf = [0u8; 4];
+        skipped += Span::raw(ch.encode_utf8(&mut buf) as &str).width();
+    }
+    ""
+}
+
+fn truncate_to_display_width(s: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if Span::raw(s).width() <= max_width {
+        return s.to_string();
+    }
+    if max_width <= 2 {
+        return ".".repeat(max_width);
+    }
+    let target = max_width - 2; // leave room for "… "
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let mut buf = [0u8; 4];
+        let cw = Span::raw(ch.encode_utf8(&mut buf) as &str).width();
+        if used + cw > target {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push_str("… ");
+    out
+}
+
+fn render_popup(f: &mut ratatui::Frame, msg: &str, theme: &theme::Theme) {
     let area = f.area();
-    let popup_width = (area.width * 60 / 100).max(30).min(area.width - 4);
-    let popup_height = 7u16.min(area.height - 2);
+    if area.width < 6 || area.height < 4 {
+        return;
+    }
+    let popup_width = (area.width * 60 / 100)
+        .max(30)
+        .min(area.width.saturating_sub(4));
+    let popup_height = 7u16.min(area.height.saturating_sub(2));
     let x = (area.width - popup_width) / 2;
     let y = (area.height - popup_height) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
 
     let popup = Paragraph::new(msg)
-        .style(theme::surface())
+        .style(theme.surface)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(theme::border_active())
-                .title(" Info "),
+                .border_style(theme.border_active)
+                .title(" Info ")
+                .title_style(theme.title),
         )
         .wrap(Wrap { trim: true });
 
@@ -3173,7 +3388,7 @@ mod tests {
     use ipatool_core::error::{ClientError, StoreError};
     use ipatool_core::model::Platform;
 
-    use super::purchase_error_text;
+    use super::{purchase_error_text, slice_from_display_col, truncate_to_display_width};
 
     #[test]
     fn purchase_error_text_formats_terms_hint_per_platform() {
@@ -3196,5 +3411,20 @@ mod tests {
             purchase_error_text(&err, Platform::IPhone),
             "rate limited (HTTP 429)"
         );
+    }
+
+    #[test]
+    fn display_width_helpers_handle_cjk_and_tiny_bounds() {
+        assert_eq!(truncate_to_display_width("hello", 0), "");
+        assert_eq!(truncate_to_display_width("hello", 1), ".");
+        assert_eq!(truncate_to_display_width("hello", 2), "..");
+        assert_eq!(truncate_to_display_width("hello", 3), "h… ");
+        assert_eq!(truncate_to_display_width("微信下载", 5), "微… ");
+        assert_eq!(truncate_to_display_width("微信", 4), "微信");
+
+        assert_eq!(slice_from_display_col("微信小黑盒", 0), "微信小黑盒");
+        assert_eq!(slice_from_display_col("微信小黑盒", 2), "信小黑盒");
+        assert_eq!(slice_from_display_col("微信小黑盒", 3), "小黑盒");
+        assert_eq!(slice_from_display_col("微信小黑盒", 20), "");
     }
 }

@@ -3264,4 +3264,584 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn rendered_tui_buffers_never_leak_unsupported_colors_across_tabs_and_modals() {
+        use std::collections::HashMap;
+
+        use ipatool_core::api::purchases::PurchasedApp;
+        use ipatool_core::api::versions::{ListVersionsOutput, VersionEntry};
+        use ratatui::style::Color;
+
+        use crate::tui::theme::{ColorProfile, Theme};
+        use crate::tui::versions::{ResolvedVersionMeta, VersionPickerState};
+
+        let dir = unique_temp_dir("theme-buffer-audit");
+        let store = AccountStore::open_in_with_mode(&dir, StoreMode::File).unwrap();
+        let acc = sample_account("1001", "alice@example.com", "143441-1,29", "tok");
+        store
+            .upsert_login(&acc, Some(ProfileAlias::new("us").unwrap()), true)
+            .unwrap();
+
+        let (mut app, _rx) = test_app_in_dir(&dir);
+        app.search_results.push(ipatool_core::model::App {
+            id: 747648890,
+            bundle_id: "ru.keepcoder.Telegram".into(),
+            name: "Telegram".into(),
+            version: Some("13.3.0".into()),
+            price: 0.0,
+            extra: HashMap::new(),
+        });
+        app.search_table_state.select(Some(0));
+        app.update_selected_detail();
+
+        app.library_has_loaded = true;
+        app.library_apps.push(PurchasedApp {
+            id: 747648890,
+            bundle_id: "ru.keepcoder.Telegram".into(),
+            name: "Telegram".into(),
+            version: Some("13.3.0".into()),
+            artwork_url: None,
+            purchase_date: Some("2026-12-16T00:00:00Z".into()),
+            purchase_date_unix: Some(1_797_379_200),
+            platforms: vec![Platform::MacOS],
+        });
+        app.library_table_state.select(Some(0));
+
+        let acc_id = AccountId::new("1001").unwrap();
+        for (id, stage, progress, total, err) in [
+            (0, DownloadStage::Downloading, 512, 1024, None),
+            (1, DownloadStage::Decrypting, 1024, 1024, None),
+            (2, DownloadStage::Failed, 256, 1024, Some("timeout".into())),
+            (3, DownloadStage::Complete, 1024, 1024, None),
+        ] {
+            app.downloads.push(DownloadTask {
+                id,
+                account_id: acc_id.clone(),
+                account_email: "alice@example.com".into(),
+                account_label: "us".into(),
+                app_id: 747648890,
+                bundle_id: "ru.keepcoder.Telegram".into(),
+                app_name: "Telegram".into(),
+                platform: Platform::MacOS,
+                stage,
+                progress,
+                total,
+                decrypt_progress: if stage == DownloadStage::Decrypting {
+                    512
+                } else {
+                    0
+                },
+                decrypt_total: if stage == DownloadStage::Decrypting {
+                    1024
+                } else {
+                    0
+                },
+                output_path: Some(PathBuf::from("Telegram.pkg")),
+                partial_path: None,
+                external_version_id: Some("896577300".into()),
+                is_latest: true,
+                version_label: Some("v13.3.0".into()),
+                auto_install: false,
+                retry_status: None,
+                error: err,
+                cancel_token: CancellationToken::new(),
+            });
+        }
+        app.download_list_state.select(Some(0));
+
+        let mut picker =
+            VersionPickerState::new(1, app.search_results[0].clone(), Platform::MacOS, false);
+        picker.is_loading = false;
+        picker.versions = VersionPickerState::items_from_output(ListVersionsOutput {
+            app_id: 747648890,
+            versions: vec![
+                VersionEntry {
+                    external_version_id: "892779103".into(),
+                    version_string: None,
+                },
+                VersionEntry {
+                    external_version_id: "896577300".into(),
+                    version_string: Some("13.3.0".into()),
+                },
+            ],
+            latest_external_version_id: Some("896577300".into()),
+        });
+        picker.resolved_meta.insert(
+            "892779103".into(),
+            ResolvedVersionMeta {
+                bundle_short_version: Some("13.0".into()),
+                bundle_version: Some("280000".into()),
+                release_date: Some("2026-10-01T00:00:00Z".into()),
+            },
+        );
+        picker.clamp_selection();
+        app.version_picker = Some(picker);
+
+        let assert_buffer_matches_profile =
+            |buf: &ratatui::buffer::Buffer, profile: ColorProfile, scene: &str| {
+                for (idx, cell) in buf.content().iter().enumerate() {
+                    match profile {
+                        ColorProfile::TrueColor => {
+                            assert!(
+                                matches!(cell.bg, Color::Rgb(_, _, _) | Color::Indexed(_)),
+                                "{scene} left unpainted Reset/16 bg {:?} under TrueColor at cell {idx}",
+                                cell.bg
+                            );
+                        }
+                        ColorProfile::Ansi256 => {
+                            assert!(
+                                !matches!(cell.fg, Color::Rgb(_, _, _)),
+                                "{scene} leaked RGB fg {:?} at cell {idx}",
+                                cell.fg
+                            );
+                            assert!(
+                                !matches!(cell.bg, Color::Rgb(_, _, _)),
+                                "{scene} leaked RGB bg {:?} at cell {idx}",
+                                cell.bg
+                            );
+                            // Every cell under Ansi256 must use fixed xterm-256 indices 16..=255
+                            // so light terminal profiles (e.g. macOS Terminal.app Basic white) never
+                            // bleed white background or remapped 0..=15 ANSI colors through any cell.
+                            match cell.bg {
+                                Color::Indexed(i) => assert!(
+                                    i >= 16,
+                                    "{scene} used remappable 0..=15 bg index {i} at cell {idx}"
+                                ),
+                                other => panic!(
+                                    "{scene} left non-Indexed bg {other:?} under Ansi256 at cell {idx}"
+                                ),
+                            }
+                            if let Color::Indexed(i) = cell.fg {
+                                assert!(
+                                    i >= 16,
+                                    "{scene} used remappable 0..=15 fg index {i} at cell {idx}"
+                                );
+                            }
+                        }
+                        ColorProfile::Ansi16 => {
+                            assert!(
+                                !matches!(cell.fg, Color::Rgb(_, _, _) | Color::Indexed(_)),
+                                "{scene} leaked non-16 fg {:?} at cell {idx}",
+                                cell.fg
+                            );
+                            assert!(
+                                !matches!(cell.bg, Color::Rgb(_, _, _) | Color::Indexed(_)),
+                                "{scene} leaked non-16 bg {:?} at cell {idx}",
+                                cell.bg
+                            );
+                            // Any reversed cell in Ansi16 (active tab, selected row, status bar) must
+                            // reset fg/bg to Color::Reset so light backgrounds never invert colored spans.
+                            if cell.modifier.contains(ratatui::style::Modifier::REVERSED) {
+                                assert_eq!(
+                                    cell.fg,
+                                    Color::Reset,
+                                    "{scene} kept colored fg {:?} on REVERSED cell {idx} under Ansi16",
+                                    cell.fg
+                                );
+                                assert_eq!(
+                                    cell.bg,
+                                    Color::Reset,
+                                    "{scene} kept colored bg {:?} on REVERSED cell {idx} under Ansi16",
+                                    cell.bg
+                                );
+                            }
+                        }
+                        ColorProfile::NoColor => {
+                            assert_eq!(
+                                cell.fg,
+                                Color::Reset,
+                                "{scene} leaked colored fg {:?} under NoColor at cell {idx}",
+                                cell.fg
+                            );
+                            assert_eq!(
+                                cell.bg,
+                                Color::Reset,
+                                "{scene} leaked colored bg {:?} under NoColor at cell {idx}",
+                                cell.bg
+                            );
+                        }
+                    }
+                }
+            };
+
+        for profile in [
+            ColorProfile::TrueColor,
+            ColorProfile::Ansi256,
+            ColorProfile::Ansi16,
+            ColorProfile::NoColor,
+        ] {
+            app.theme = Theme::for_profile(profile);
+            let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+
+            for (tab, mode, showing_login, scene) in [
+                (ActiveTab::Search, InputMode::Normal, false, "Search"),
+                (
+                    ActiveTab::Search,
+                    InputMode::SearchInput,
+                    false,
+                    "SearchInput",
+                ),
+                (ActiveTab::Library, InputMode::Normal, false, "Library"),
+                (ActiveTab::Downloads, InputMode::Normal, false, "Downloads"),
+                (ActiveTab::Account, InputMode::Normal, false, "AccountList"),
+                (
+                    ActiveTab::Account,
+                    InputMode::LoginEmail,
+                    true,
+                    "AccountLogin",
+                ),
+                (
+                    ActiveTab::Search,
+                    InputMode::Popup("Test notice".into()),
+                    false,
+                    "PopupModal",
+                ),
+                (
+                    ActiveTab::Search,
+                    InputMode::VersionPicker,
+                    false,
+                    "VersionPickerModal",
+                ),
+            ] {
+                app.active_tab = tab;
+                app.input_mode = mode;
+                app.showing_login_form = showing_login;
+                term.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+                assert_buffer_matches_profile(term.backend().buffer(), profile, scene);
+            }
+        }
+
+        // Verify standard 80x24 macOS Terminal.app Basic window size:
+        // 1. Status bar keeps both leading `q quit` and trailing `Tab next` visible at 80 cols,
+        //    and truncates long CJK status messages cleanly without clipping key hints.
+        app.theme = Theme::ANSI_256;
+        app.active_tab = ActiveTab::Search;
+        app.input_mode = InputMode::Normal;
+        app.showing_login_form = false;
+        app.status_message.clear();
+        let mut term_80 = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term_80.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let bottom_row = |t: &Terminal<TestBackend>| -> String {
+            let buf = t.backend().buffer();
+            let mut row = String::new();
+            let mut x = 0u16;
+            while x < 80 {
+                let sym = buf[(x, 23)].symbol();
+                row.push_str(sym);
+                let w = ratatui::text::Span::raw(sym).width().max(1) as u16;
+                x = x.saturating_add(w);
+            }
+            row
+        };
+        let bar_idle = bottom_row(&term_80);
+        assert!(
+            bar_idle.contains("q quit"),
+            "80-col bar missing q quit: {bar_idle:?}"
+        );
+        assert!(
+            bar_idle.contains("Tab next"),
+            "80-col bar missing Tab next: {bar_idle:?}"
+        );
+
+        app.status_message = "Found 5 iPhone results".to_string();
+        term_80.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let bar_short = bottom_row(&term_80);
+        assert!(
+            bar_short.contains("Found 5 iPhone results"),
+            "80-col bar missing short status: {bar_short:?}"
+        );
+        assert!(
+            bar_short.contains("p platform"),
+            "80-col bar with short status should keep p platform visible: {bar_short:?}"
+        );
+        assert!(
+            bar_short.contains("d download"),
+            "80-col bar with short status should keep d download visible: {bar_short:?}"
+        );
+        assert!(
+            bar_short.contains("Tab next"),
+            "80-col bar with short status must preserve Tab next: {bar_short:?}"
+        );
+
+        app.status_message =
+            "正在下载 百度网盘HD (com.baidu.netdisk_macos_897072952_8.11.2.pkg) — 请前往下载标签页查看进度"
+                .to_string();
+        term_80.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let bar_cjk = bottom_row(&term_80);
+        assert!(
+            bar_cjk.contains("正在下载"),
+            "80-col bar missing CJK prefix: {bar_cjk:?}"
+        );
+        assert!(
+            bar_cjk.contains("…"),
+            "80-col bar should truncate with ellipsis: {bar_cjk:?}"
+        );
+        assert!(
+            bar_cjk.contains("Tab next"),
+            "80-col bar with long CJK status must preserve Tab next: {bar_cjk:?}"
+        );
+
+        // Extreme narrow widths (1..=10 cols) must render cleanly without panicking.
+        for narrow_w in 1..=10u16 {
+            let mut tiny = Terminal::new(TestBackend::new(narrow_w, 6)).unwrap();
+            tiny.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        }
+
+        // 80x24 VersionPicker modal must fit the full iOS footer including `/ filter`, `Esc close`,
+        // and the right-aligned `[1/2]` indicator.
+        if let Some(ref mut p) = app.version_picker {
+            p.platform = Platform::IPhone;
+        }
+        app.input_mode = InputMode::VersionPicker;
+        term_80.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let picker_screen: String = term_80
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(picker_screen.contains("/ filter"));
+        assert!(picker_screen.contains("Esc close"));
+        assert!(picker_screen.contains("[1/2]"));
+        app.input_mode = InputMode::Normal;
+
+        // 2. Long CJK/ASCII inputs actually scroll horizontally (tail visible, prefix scrolled off)
+        //    and place the cursor immediately after the last visible character (non-tautological).
+        let read_row = |t: &Terminal<TestBackend>, y: u16, w: u16| -> String {
+            let buf = t.backend().buffer();
+            let mut row = String::new();
+            let mut x = 0u16;
+            while x < w {
+                let sym = buf[(x, y)].symbol();
+                row.push_str(sym);
+                let cw = ratatui::text::Span::raw(sym).width().max(1) as u16;
+                x = x.saturating_add(cw);
+            }
+            row
+        };
+
+        let mut term_40 = Terminal::new(TestBackend::new(40, 20)).unwrap();
+
+        // Search input (ASCII + CJK)
+        app.active_tab = ActiveTab::Search;
+        app.input_mode = InputMode::SearchInput;
+        app.search_input =
+            tui_input::Input::new("微信小黑盒百度网盘TelegramVeryLongSearchQuery12345".into());
+        term_40.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let pos = term_40.get_cursor_position().unwrap();
+        assert_eq!(pos.y, 1);
+        let row = read_row(&term_40, pos.y, 40);
+        assert!(row.contains("Query12345"), "search tail missing: {row:?}");
+        assert!(!row.contains("微信"), "search prefix not scrolled: {row:?}");
+        assert_eq!(
+            term_40.backend().buffer()[(pos.x - 1, pos.y)].symbol(),
+            "5",
+            "search cursor must sit right after final '5'"
+        );
+
+        // Pure CJK crossing an odd scroll boundary
+        app.search_input =
+            tui_input::Input::new("微信小黑盒百度网盘一二三四五六七八九十甲乙丙丁".into());
+        term_40.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let pos = term_40.get_cursor_position().unwrap();
+        let row = read_row(&term_40, pos.y, 40);
+        assert!(row.contains("甲乙丙丁"), "CJK tail missing: {row:?}");
+        assert!(!row.contains("微信"), "CJK prefix not scrolled: {row:?}");
+        assert_eq!(
+            term_40.backend().buffer()[(pos.x - 2, pos.y)].symbol(),
+            "丁",
+            "CJK cursor must sit immediately after 2-col final glyph '丁'"
+        );
+
+        // Library filter input
+        app.active_tab = ActiveTab::Library;
+        app.input_mode = InputMode::LibraryFilterInput;
+        app.library_filter_input =
+            tui_input::Input::new("微信小黑盒百度网盘TelegramVeryLongFilterQuery12345".into());
+        let mut term_55 = Terminal::new(TestBackend::new(55, 20)).unwrap();
+        term_55.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let pos = term_55.get_cursor_position().unwrap();
+        assert_eq!(pos.y, 1);
+        let row = read_row(&term_55, pos.y, 55);
+        assert!(row.contains("12345"), "library tail missing: {row:?}");
+        assert!(
+            !row.contains("微信"),
+            "library prefix not scrolled: {row:?}"
+        );
+        assert_eq!(
+            term_55.backend().buffer()[(pos.x - 1, pos.y)].symbol(),
+            "5",
+            "library cursor must sit right after final '5'"
+        );
+
+        // Account login email & 2FA code inputs
+        app.active_tab = ActiveTab::Account;
+        app.showing_login_form = true;
+        app.input_mode = InputMode::LoginEmail;
+        app.login_email = tui_input::Input::new(
+            "very.long.apple.id.account.address@subdomain.example.com".into(),
+        );
+        term_40.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let pos = term_40.get_cursor_position().unwrap();
+        let row = read_row(&term_40, pos.y, 40);
+        assert!(row.contains("example.com"), "email tail missing: {row:?}");
+        assert!(
+            !row.contains("very.long"),
+            "email prefix not scrolled: {row:?}"
+        );
+        assert_eq!(
+            term_40.backend().buffer()[(pos.x - 1, pos.y)].symbol(),
+            "m",
+            "email cursor must sit right after final 'm'"
+        );
+
+        app.input_mode = InputMode::LoginAuthCode;
+        app.login_auth_code =
+            tui_input::Input::new("1234567890123456789012345678901234567890".into());
+        term_40.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let pos = term_40.get_cursor_position().unwrap();
+        let row = read_row(&term_40, pos.y, 40);
+        assert!(row.contains("34567890"), "code tail missing: {row:?}");
+        assert_eq!(
+            term_40.backend().buffer()[(pos.x - 1, pos.y)].symbol(),
+            "0",
+            "auth code cursor must sit right after final '0'"
+        );
+
+        // EditAccountAlias horizontal scrolling (long ASCII, spaces, and CJK) at 80x24 & 40x20:
+        // cursor must never disappear due to Wrap and must land directly on closing `]`.
+        app.showing_login_form = false;
+        app.input_mode = InputMode::EditAccountAlias;
+        app.alias_edit_target = Some(acc_id);
+        for alias_val in [
+            "very_long_continuous_alias_without_spaces_12345",
+            "alias with spaces that used to wrap onto next line 12345",
+            "微信小黑盒百度网盘测试长别名一二三四12345",
+        ] {
+            app.alias_edit_input = tui_input::Input::new(alias_val.into());
+            for (w, h) in [(80u16, 24u16), (40u16, 20u16)] {
+                let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+                t.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+                let pos = t.get_cursor_position().unwrap();
+                assert_eq!(
+                    t.backend().buffer()[(pos.x, pos.y)].symbol(),
+                    "]",
+                    "alias cursor must sit directly on closing ']' for {alias_val:?} at {w}x{h}"
+                );
+                let row = read_row(&t, pos.y, w);
+                assert!(
+                    row.contains("12345]"),
+                    "alias scrolled tail missing for {alias_val:?} at {w}x{h}: {row:?}"
+                );
+            }
+        }
+
+        // VersionPicker filter input horizontal scrolling in narrow 40x20 terminal
+        if let Some(ref mut p) = app.version_picker {
+            p.is_filtering = true;
+            p.filter_input =
+                tui_input::Input::new("微信小黑盒very_long_version_filter_query_12345".into());
+        }
+        app.active_tab = ActiveTab::Search;
+        app.input_mode = InputMode::VersionPicker;
+        term_40.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+        let pos = term_40.get_cursor_position().unwrap();
+        let row = read_row(&term_40, pos.y, 40);
+        assert!(row.contains("12345"), "picker filter tail missing: {row:?}");
+        assert!(
+            !row.contains("微信"),
+            "picker filter prefix not scrolled: {row:?}"
+        );
+        assert_eq!(
+            term_40.backend().buffer()[(pos.x - 1, pos.y)].symbol(),
+            "5",
+            "picker filter cursor must sit right after final '5'"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crossterm_backend_emits_valid_sgr_streams_for_ansi256_and_no_color() {
+        use std::collections::HashMap;
+
+        use ratatui::backend::CrosstermBackend;
+        use ratatui::layout::Rect;
+        use ratatui::{TerminalOptions, Viewport};
+
+        use crate::tui::theme::Theme;
+
+        let dir = unique_temp_dir("crossterm-sgr-audit");
+        let (mut app, _rx) = test_app_in_dir(&dir);
+        app.search_results.push(ipatool_core::model::App {
+            id: 747648890,
+            bundle_id: "ru.keepcoder.Telegram".into(),
+            name: "Telegram".into(),
+            version: Some("13.3.0".into()),
+            price: 0.0,
+            extra: HashMap::new(),
+        });
+        app.search_table_state.select(Some(0));
+        app.update_selected_detail();
+
+        let render_sgr_bytes = |theme: Theme, app: &mut App_| -> String {
+            theme.sync_crossterm_color_policy();
+            app.theme = theme;
+            let mut bytes = Vec::<u8>::new();
+            {
+                let backend = CrosstermBackend::new(&mut bytes);
+                let mut term = Terminal::with_options(
+                    backend,
+                    TerminalOptions {
+                        viewport: Viewport::Fixed(Rect::new(0, 0, 80, 24)),
+                    },
+                )
+                .unwrap();
+                term.draw(|f| crate::tui::ui(f, app)).unwrap();
+            }
+            String::from_utf8(bytes).unwrap()
+        };
+
+        // Ansi256 must emit fixed 256-color sequences (indices 16..=255), never 24-bit RGB
+        // (`38;2;` / `48;2;`) and never remappable 0..=15 indices.
+        let sgr_256 = render_sgr_bytes(Theme::ANSI_256, &mut app);
+        assert!(
+            sgr_256.contains("38;5;") && sgr_256.contains("48;5;"),
+            "Ansi256 frame must emit 256-color SGR escapes"
+        );
+        assert!(
+            !sgr_256.contains("38;2;") && !sgr_256.contains("48;2;"),
+            "Ansi256 frame must never emit 24-bit RGB SGR escapes"
+        );
+        for prefix in ["38;5;", "48;5;"] {
+            let mut rest = sgr_256.as_str();
+            while let Some(pos) = rest.find(prefix) {
+                rest = &rest[pos + prefix.len()..];
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                let idx: u8 = digits.parse().expect("valid 256-color index");
+                assert!(
+                    idx >= 16,
+                    "Ansi256 SGR leaked remappable 0..=15 index {idx} after {prefix}"
+                );
+            }
+        }
+
+        // NoColor must emit zero foreground/background SGR color codes (`38;` / `48;`) and
+        // no empty `;m` color placeholders.
+        let sgr_no_color = render_sgr_bytes(Theme::NO_COLOR, &mut app);
+        assert!(
+            !sgr_no_color.contains("38;") && !sgr_no_color.contains("48;"),
+            "NoColor frame must not emit ANSI color codes"
+        );
+        assert!(
+            !sgr_no_color.contains("\x1b[;m"),
+            "NoColor frame must not emit empty color SGR placeholders"
+        );
+
+        // Reset crossterm color gate after test.
+        Theme::TRUE_COLOR.sync_crossterm_color_policy();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -17,8 +17,6 @@ use super::versions::{ResolvedVersionMeta, VersionItem};
 #[allow(dead_code)]
 pub enum Action {
     Quit,
-    Tick,
-    Render,
 
     SwitchTab(ActiveTab),
     CycleSearchPlatform,

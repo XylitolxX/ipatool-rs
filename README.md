@@ -176,6 +176,7 @@ source <(ipatool completions bash)     # or: zsh | ipatool completions fish | so
 ```
 
 **Global flags**: `--account <ACCOUNT>`, `--format <text|json>`, `--verbose`, `--non-interactive`.
+**Color override**: `IPATOOL_COLOR=auto|truecolor|256|16|none` (respects `NO_COLOR` and `CLICOLOR`).
 
 </details>
 

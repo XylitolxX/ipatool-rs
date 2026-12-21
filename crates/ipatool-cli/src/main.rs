@@ -3,6 +3,7 @@ mod output;
 mod read_password;
 mod tui;
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -188,6 +189,28 @@ enum VersionAction {
     },
 }
 
+struct TuiAwareStderrWriter;
+
+impl std::io::Write for TuiAwareStderrWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if tui::is_tui_active() && std::io::stderr().is_terminal() {
+            // Suppress raw terminal writes while Ratatui owns the alternate screen buffer,
+            // while preserving redirected stderr logs (e.g. `ipatool --verbose 2>debug.log`).
+            Ok(buf.len())
+        } else {
+            std::io::stderr().write(buf)
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if tui::is_tui_active() && std::io::stderr().is_terminal() {
+            Ok(())
+        } else {
+            std::io::stderr().flush()
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let matches = Cli::command().get_matches();
@@ -203,6 +226,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
+        .with_writer(|| TuiAwareStderrWriter)
         .init();
 
     if cli
@@ -229,7 +253,7 @@ async fn main() -> Result<()> {
     };
 
     let Some(command) = cli.command else {
-        return tui::run(effective_global_account).await;
+        return tui::run(effective_global_account, cli.non_interactive).await;
     };
 
     match command {

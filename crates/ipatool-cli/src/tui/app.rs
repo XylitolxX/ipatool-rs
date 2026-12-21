@@ -20,6 +20,7 @@ use ipatool_core::ota::OtaServer;
 
 use super::action::Action;
 use super::ota::OtaUiState;
+use super::theme::Theme;
 use super::versions::VersionPickerState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +226,7 @@ pub struct App_ {
     pub closing_ota: Option<OtaServer>,
 
     pub status_message: String,
+    pub theme: Theme,
 }
 
 impl App_ {
@@ -329,6 +331,7 @@ impl App_ {
             closing_ota: None,
 
             status_message: String::new(),
+            theme: Theme::detect(),
         };
 
         app.fix_account_selection();

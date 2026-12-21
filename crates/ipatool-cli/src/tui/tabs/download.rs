@@ -1,30 +1,27 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, Paragraph};
+use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 
 use crate::tui::app::{App_, DownloadStage};
 use crate::tui::format_bytes;
-use crate::tui::theme;
 
 pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
-    let bg = Block::default().style(theme::base());
-    f.render_widget(bg, area);
+    let t = app.theme;
 
     if app.downloads.is_empty() {
         let text = vec![
             Line::from(""),
             Line::from(""),
-            Line::from(Span::styled("  Downloads", theme::title())),
+            Line::from(Span::styled("  Downloads", t.title)),
             Line::from(""),
-            Line::from(Span::styled("  No active downloads.", theme::label())),
+            Line::from(Span::styled("  No active downloads.", t.label)),
             Line::from(Span::styled(
                 "  Search for an app and press d to download, v for older versions, or i to install.",
-                theme::label(),
+                t.label,
             )),
         ];
-        f.render_widget(Paragraph::new(text), area);
+        f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
         return;
     }
 
@@ -38,9 +35,6 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                 None => format!("[{}]", dl.platform.display_name()),
             };
             let account_tag = format!("[{}]", dl.account_label);
-            let account_style = Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD);
 
             match dl.stage {
                 DownloadStage::Downloading | DownloadStage::Retrying if dl.total > 0 => {
@@ -58,12 +52,12 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                         ""
                     };
                     let header = Line::from(vec![
-                        Span::styled(format!("  {} ", dl.app_name), theme::value()),
-                        Span::styled(platform_tag, theme::label()),
-                        Span::styled(" ", theme::label()),
-                        Span::styled(account_tag, account_style),
-                        Span::styled("  ", theme::label()),
-                        Span::styled(bar, theme::progress_gauge()),
+                        Span::styled(format!("  {} ", dl.app_name), t.value),
+                        Span::styled(platform_tag, t.label),
+                        Span::styled(" ", t.label),
+                        Span::styled(account_tag, t.accent_bold),
+                        Span::styled("  ", t.label),
+                        Span::styled(bar, t.progress_gauge),
                         Span::styled(
                             format!(
                                 "  {} / {} ({}%){}",
@@ -72,7 +66,7 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                                 pct,
                                 auto_hint
                             ),
-                            theme::label(),
+                            t.label,
                         ),
                     ]);
 
@@ -81,10 +75,7 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                     {
                         ListItem::new(vec![
                             header,
-                            Line::from(Span::styled(
-                                format!("    {retry_msg}"),
-                                theme::warning_style(),
-                            )),
+                            Line::from(Span::styled(format!("    {retry_msg}"), t.warning)),
                         ])
                     } else {
                         ListItem::new(header)
@@ -101,10 +92,10 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                     let bar = format!("{}{}", "█".repeat(filled), "░".repeat(empty));
 
                     let header = Line::from(vec![
-                        Span::styled(format!("  {} ", dl.app_name), theme::value()),
-                        Span::styled(platform_tag, theme::label()),
-                        Span::styled("  Decrypting ", theme::warning_style()),
-                        Span::styled(bar, theme::progress_gauge()),
+                        Span::styled(format!("  {} ", dl.app_name), t.value),
+                        Span::styled(platform_tag, t.label),
+                        Span::styled("  Decrypting ", t.warning),
+                        Span::styled(bar, t.progress_gauge),
                         Span::styled(
                             format!(
                                 "  {} / {} ({}%)",
@@ -112,18 +103,14 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                                 format_bytes(dl.decrypt_total),
                                 pct,
                             ),
-                            theme::label(),
+                            t.label,
                         ),
                     ]);
                     ListItem::new(header)
                 }
                 DownloadStage::Failed | DownloadStage::Cancelled => {
                     let is_failed = dl.stage == DownloadStage::Failed;
-                    let stage_style = if is_failed {
-                        theme::error_style()
-                    } else {
-                        theme::warning_style()
-                    };
+                    let stage_style = if is_failed { t.error } else { t.warning };
                     let saved_progress = if dl.total > 0 {
                         let pct =
                             ((dl.progress as f64 / dl.total as f64).clamp(0.0, 1.0) * 100.0) as u64;
@@ -139,20 +126,20 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                     };
 
                     let header = Line::from(vec![
-                        Span::styled(format!("  {} ", dl.app_name), theme::value()),
-                        Span::styled(platform_tag, theme::label()),
-                        Span::styled(" ", theme::label()),
-                        Span::styled(account_tag, account_style),
-                        Span::styled(" — ", theme::label()),
+                        Span::styled(format!("  {} ", dl.app_name), t.value),
+                        Span::styled(platform_tag, t.label),
+                        Span::styled(" ", t.label),
+                        Span::styled(account_tag, t.accent_bold),
+                        Span::styled(" — ", t.label),
                         Span::styled(dl.stage.to_string(), stage_style),
-                        Span::styled(saved_progress, theme::label()),
-                        Span::styled("  [press r to resume, x to remove]", theme::label()),
+                        Span::styled(saved_progress, t.label),
+                        Span::styled("  [press r to resume, x to remove]", t.label),
                     ]);
 
                     if let Some(ref err) = dl.error {
                         ListItem::new(vec![
                             header,
-                            Line::from(Span::styled(format!("    {err}"), theme::error_style())),
+                            Line::from(Span::styled(format!("    {err}"), t.error)),
                         ])
                     } else {
                         ListItem::new(header)
@@ -160,23 +147,23 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                 }
                 _ => {
                     let status_style = match dl.stage {
-                        DownloadStage::Complete => theme::success_style(),
+                        DownloadStage::Complete => t.success,
                         DownloadStage::Downloading
                         | DownloadStage::Retrying
                         | DownloadStage::Purchasing
                         | DownloadStage::Patching
-                        | DownloadStage::Decrypting => theme::warning_style(),
+                        | DownloadStage::Decrypting => t.warning,
                         DownloadStage::Queued
                         | DownloadStage::Cancelled
-                        | DownloadStage::Failed => theme::label(),
+                        | DownloadStage::Failed => t.label,
                     };
 
                     let mut spans = vec![
-                        Span::styled(format!("  {} ", dl.app_name), theme::value()),
-                        Span::styled(platform_tag, theme::label()),
-                        Span::styled(" ", theme::label()),
-                        Span::styled(account_tag, account_style),
-                        Span::styled(" — ", theme::label()),
+                        Span::styled(format!("  {} ", dl.app_name), t.value),
+                        Span::styled(platform_tag, t.label),
+                        Span::styled(" ", t.label),
+                        Span::styled(account_tag, t.accent_bold),
+                        Span::styled(" — ", t.label),
                         Span::styled(dl.stage.to_string(), status_style),
                     ];
                     if dl.stage == DownloadStage::Complete {
@@ -187,23 +174,15 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                             .and_then(|e| e.to_str())
                             .is_some_and(|e| e.eq_ignore_ascii_case("pkg"));
                         if dl.platform.supports_ios_ota_install() && !is_pkg {
-                            spans.push(Span::styled(
-                                "  (press i to wireless install)",
-                                theme::label(),
-                            ));
+                            spans.push(Span::styled("  (press i to wireless install)", t.label));
                         } else if let Some(ref p) = dl.output_path {
-                            spans.push(Span::styled(
-                                format!("  (saved: {})", p.display()),
-                                theme::label(),
-                            ));
+                            spans
+                                .push(Span::styled(format!("  (saved: {})", p.display()), t.label));
                         }
                     } else if dl.stage == DownloadStage::Retrying
                         && let Some(ref retry_msg) = dl.retry_status
                     {
-                        spans.push(Span::styled(
-                            format!("  ({retry_msg})"),
-                            theme::warning_style(),
-                        ));
+                        spans.push(Span::styled(format!("  ({retry_msg})"), t.warning));
                     } else if dl.auto_install
                         && matches!(
                             dl.stage,
@@ -213,7 +192,7 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
                                 | DownloadStage::Decrypting
                         )
                     {
-                        spans.push(Span::styled("  [OTA queued]", theme::label()));
+                        spans.push(Span::styled("  [OTA queued]", t.label));
                     }
                     let line = Line::from(spans);
                     ListItem::new(line)
@@ -223,7 +202,7 @@ pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
         .collect();
 
     let list = List::new(items)
-        .highlight_style(theme::table_selected())
+        .highlight_style(t.table_selected)
         .highlight_symbol(" ");
 
     f.render_stateful_widget(list, area, &mut app.download_list_state);

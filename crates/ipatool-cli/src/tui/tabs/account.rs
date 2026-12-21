@@ -1,18 +1,15 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
 
 use crate::tui::app::{App_, InputMode};
-use crate::tui::theme;
+use crate::tui::slice_from_display_col;
+use crate::tui::theme::Theme;
 
 const WIDE_SPLIT_WIDTH: u16 = 76;
 
 pub fn render(f: &mut Frame, app: &mut App_, area: Rect) {
-    let bg = Block::default().style(theme::base());
-    f.render_widget(bg, area);
-
     if app.accounts.is_empty() || app.showing_login_form {
         render_login_form(f, app, area);
     } else {
@@ -42,6 +39,7 @@ fn render_account_list(f: &mut Frame, app: &mut App_, area: Rect) {
         return;
     }
 
+    let t = app.theme;
     let header_h = if area.height >= 4 { 2 } else { 1 };
     let chunks = Layout::vertical([Constraint::Length(header_h), Constraint::Min(1)]).split(area);
 
@@ -50,13 +48,13 @@ fn render_account_list(f: &mut Frame, app: &mut App_, area: Rect) {
             Line::from(""),
             Line::from(Span::styled(
                 format!("  Accounts ({})", app.accounts.len()),
-                theme::title(),
+                t.title,
             )),
         ]
     } else {
         vec![Line::from(Span::styled(
             format!("  Accounts ({})", app.accounts.len()),
-            theme::title(),
+            t.title,
         ))]
     };
     f.render_widget(Paragraph::new(title_lines), chunks[0]);
@@ -67,34 +65,24 @@ fn render_account_list(f: &mut Frame, app: &mut App_, area: Rect) {
         .map(|summary| {
             let is_active = app.account_id.as_ref() == Some(&summary.id);
             let marker = if is_active {
-                Span::styled("* ", theme::success_style().add_modifier(Modifier::BOLD))
+                Span::styled("* ", t.success_bold)
             } else {
-                Span::styled("  ", theme::label())
+                Span::styled("  ", t.label)
             };
             let cc = summary.country_code.as_deref().unwrap_or("--");
-            let cc_badge = Span::styled(
-                format!("[{cc}] "),
-                Style::default()
-                    .fg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            );
+            let cc_badge = Span::styled(format!("[{cc}] "), t.accent_bold);
 
             let mut spans = vec![marker, cc_badge];
             if let Some(ref alias) = summary.alias {
-                spans.push(Span::styled(
-                    format!("{alias}  "),
-                    Style::default()
-                        .fg(theme::FG_BRIGHT)
-                        .add_modifier(Modifier::BOLD),
-                ));
+                spans.push(Span::styled(format!("{alias}  "), t.title));
             }
-            spans.push(Span::styled(summary.email.clone(), theme::value()));
+            spans.push(Span::styled(summary.email.clone(), t.value));
             ListItem::new(Line::from(spans))
         })
         .collect();
 
     let list = List::new(items)
-        .highlight_style(theme::table_selected())
+        .highlight_style(t.table_selected)
         .highlight_symbol(" > ");
 
     f.render_stateful_widget(list, chunks[1], &mut app.account_list_state);
@@ -105,17 +93,12 @@ fn render_account_detail(f: &mut Frame, app: &App_, area: Rect, border: Borders)
         return;
     }
 
-    let block = Block::default()
-        .borders(border)
-        .border_style(theme::border_dim());
+    let t = app.theme;
+    let block = Block::default().borders(border).border_style(t.border_dim);
 
     let Some(summary) = app.selected_account_summary() else {
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "  Select an account",
-                theme::label(),
-            )))
-            .block(block),
+            Paragraph::new(Line::from(Span::styled("  Select an account", t.label))).block(block),
             area,
         );
         return;
@@ -124,14 +107,11 @@ fn render_account_detail(f: &mut Frame, app: &App_, area: Rect, border: Borders)
     let is_active = app.account_id.as_ref() == Some(&summary.id);
 
     let status_line = if is_active {
-        Line::from(Span::styled(
-            "  * Active Session",
-            theme::success_style().add_modifier(Modifier::BOLD),
-        ))
+        Line::from(Span::styled("  * Active Session", t.success_bold))
     } else {
         Line::from(Span::styled(
             "  Saved Account (press Enter to switch)",
-            theme::label(),
+            t.label,
         ))
     };
 
@@ -160,90 +140,110 @@ fn render_account_detail(f: &mut Frame, app: &App_, area: Rect, border: Borders)
         .filter(|d| d.account_id == summary.id && d.stage.is_active())
         .count();
 
-    let accent = Style::default()
-        .fg(theme::ACCENT)
-        .add_modifier(Modifier::BOLD);
-
-    const ALIAS_EDIT_PREFIX: &str = "Alias: [";
-
     let editing_alias = app.input_mode == InputMode::EditAccountAlias
         && app.alias_edit_target.as_ref() == Some(&summary.id);
-    let alias_line = if editing_alias {
-        Line::from(vec![
-            Span::styled("Alias: ", theme::border_active()),
-            Span::styled(
-                format!("[{}]", app.alias_edit_input.value()),
-                theme::input_active(),
-            ),
-            Span::styled("  (Enter save · empty clear · Esc cancel)", theme::label()),
-        ])
-    } else {
-        detail_line("  Alias", summary.alias.as_deref().unwrap_or("—"))
-    };
 
-    let mut lines = vec![
-        Line::from(""),
-        status_line,
-        Line::from(""),
-        alias_line,
-        detail_line("  Email", &summary.email),
-        detail_line("  Name", name_val),
-        detail_line("  Region", &region),
-        detail_line("  DSID", dsid_val),
-        detail_line("  Pod", summary.pod.as_deref().unwrap_or("—")),
-        detail_line("  Store", &summary.credential_store),
+    let mut detail_lines = vec![
+        detail_line("  Email", &summary.email, &t),
+        detail_line("  Name", name_val, &t),
+        detail_line("  Region", &region, &t),
+        detail_line("  DSID", dsid_val, &t),
+        detail_line("  Pod", summary.pod.as_deref().unwrap_or("—"), &t),
+        detail_line("  Store", &summary.credential_store, &t),
     ];
 
     if active_downloads > 0 {
-        lines.push(Line::from(Span::styled(
+        detail_lines.push(Line::from(Span::styled(
             format!("  Active Downloads: {active_downloads} running"),
-            theme::warning_style(),
+            t.warning,
         )));
     }
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled("  Enter", accent),
-        Span::styled(" switch  ", theme::label()),
-        Span::styled("e", accent),
-        Span::styled(" alias  ", theme::label()),
-        Span::styled("a/l", accent),
-        Span::styled(" add account  ", theme::label()),
-        Span::styled("r", accent),
-        Span::styled(" revoke  ", theme::label()),
-        Span::styled("j/k", accent),
-        Span::styled(" navigate", theme::label()),
+    detail_lines.push(Line::from(""));
+    detail_lines.push(Line::from(vec![
+        Span::styled("  Enter", t.accent_bold),
+        Span::styled(" switch  ", t.label),
+        Span::styled("e", t.accent_bold),
+        Span::styled(" alias  ", t.label),
+        Span::styled("a/l", t.accent_bold),
+        Span::styled(" add account  ", t.label),
+        Span::styled("r", t.accent_bold),
+        Span::styled(" revoke  ", t.label),
+        Span::styled("j/k", t.accent_bold),
+        Span::styled(" navigate", t.label),
     ]));
 
-    let inner = block.inner(area);
-    let paragraph = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    f.render_widget(paragraph, area);
+    if !editing_alias {
+        let mut lines = vec![
+            Line::from(""),
+            status_line,
+            Line::from(""),
+            detail_line("  Alias", summary.alias.as_deref().unwrap_or("—"), &t),
+        ];
+        lines.extend(detail_lines);
+        f.render_widget(
+            Paragraph::new(lines).block(block).wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
 
-    if editing_alias && inner.width > 0 {
-        let right = inner.x.saturating_add(inner.width);
-        let bottom = inner.y.saturating_add(inner.height);
-        let buf = f.buffer_mut();
-        let alias_y = (inner.y..bottom).find(|&y| {
-            ALIAS_EDIT_PREFIX.bytes().enumerate().all(|(i, b)| {
-                let x = inner.x.saturating_add(i as u16);
-                x < right
-                    && buf
-                        .cell((x, y))
-                        .is_some_and(|c| c.symbol().as_bytes() == [b])
-            })
-        });
-        if let Some(cy) = alias_y {
-            let cx = inner
-                .x
-                .saturating_add(ALIAS_EDIT_PREFIX.len() as u16)
-                .saturating_add(app.alias_edit_input.visual_cursor() as u16)
-                .min(right.saturating_sub(1));
-            f.set_cursor_position((cx, cy));
-        }
+    // Render the active alias editor on a dedicated single-line Rect with horizontal scrolling
+    // so long/CJK inputs never wrap and the cursor stays visible and aligned with the input text.
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let (alias_area, rest_area) = if inner.height >= 4 {
+        let chunks = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .split(inner);
+        f.render_widget(
+            Paragraph::new(vec![Line::from(""), status_line, Line::from("")]),
+            chunks[0],
+        );
+        (chunks[1], Some(chunks[2]))
+    } else {
+        (Rect::new(inner.x, inner.y, inner.width, 1), None)
+    };
+
+    const ALIAS_EDIT_LABEL: &str = "  Alias: ";
+    let prefix_width = ALIAS_EDIT_LABEL.len() + 1; // "  Alias: ["
+    let avail_w = (alias_area.width as usize).saturating_sub(prefix_width + 1); // reserve ']'
+    let scroll = if avail_w > 0 {
+        app.alias_edit_input.visual_scroll(avail_w)
+    } else {
+        0
+    };
+    let vis = slice_from_display_col(app.alias_edit_input.value(), scroll);
+    let alias_line = Line::from(vec![
+        Span::styled(ALIAS_EDIT_LABEL, t.border_active),
+        Span::styled(format!("[{vis}]"), t.input_active),
+    ]);
+    f.render_widget(Paragraph::new(alias_line), alias_area);
+
+    let rel_cursor = app.alias_edit_input.visual_cursor().saturating_sub(scroll);
+    let cx = alias_area
+        .x
+        .saturating_add(prefix_width as u16)
+        .saturating_add(rel_cursor as u16)
+        .min(alias_area.x + alias_area.width.saturating_sub(1));
+    f.set_cursor_position((cx, alias_area.y));
+
+    if let Some(rest) = rest_area
+        && rest.height > 0
+    {
+        f.render_widget(Paragraph::new(detail_lines).wrap(Wrap { trim: true }), rest);
     }
 }
 
 fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
+    let t = app.theme;
     let email_active = app.input_mode == InputMode::LoginEmail;
     let pass_active = app.input_mode == InputMode::LoginPassword;
     let auth_code_active = app.input_mode == InputMode::LoginAuthCode;
@@ -264,36 +264,40 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
 
     let title_line = if has_saved_accounts {
         Line::from(vec![
-            Span::styled("  Add / Sign In Account", theme::title()),
-            Span::styled("  (Esc: back to account list)", theme::label()),
+            Span::styled("  Add / Sign In Account", t.title),
+            Span::styled("  (Esc: back to account list)", t.label),
         ])
     } else {
-        Line::from(Span::styled("  Login", theme::title()))
+        Line::from(Span::styled("  Login", t.title))
     };
     f.render_widget(Paragraph::new(title_line), chunks[0]);
 
     let email_label_style = if email_active {
-        theme::border_active()
+        t.border_active
     } else {
-        theme::label()
+        t.label
     };
     f.render_widget(
         Paragraph::new(Span::styled("  Email", email_label_style)),
         chunks[1],
     );
 
-    let email_text = if app.login_email.value().is_empty() && !email_active {
-        Line::from(Span::styled("  your@email.com", theme::input_placeholder()))
+    let email_avail_w = (chunks[2].width as usize).saturating_sub(3);
+    let email_scroll = if email_active && email_avail_w > 0 {
+        app.login_email.visual_scroll(email_avail_w)
     } else {
-        Line::from(Span::styled(
-            format!("  {}", app.login_email.value()),
-            theme::input_active(),
-        ))
+        0
+    };
+    let email_text = if app.login_email.value().is_empty() && !email_active {
+        Line::from(Span::styled("  your@email.com", t.input_placeholder))
+    } else {
+        let vis = slice_from_display_col(app.login_email.value(), email_scroll);
+        Line::from(Span::styled(format!("  {vis}"), t.input_active))
     };
     let email_border = if email_active {
-        theme::border_active()
+        t.border_active
     } else {
-        theme::border_dim()
+        t.border_dim
     };
     let email = Paragraph::new(email_text).block(
         Block::default()
@@ -302,16 +306,21 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
     );
     f.render_widget(email, chunks[2]);
 
-    if email_active {
-        let cx = chunks[2].x + app.login_email.visual_cursor() as u16 + 3;
+    if email_active && chunks[2].width > 0 {
+        let rel_cursor = app.login_email.visual_cursor().saturating_sub(email_scroll);
+        let cx = chunks[2]
+            .x
+            .saturating_add(2)
+            .saturating_add(rel_cursor as u16)
+            .min(chunks[2].x + chunks[2].width.saturating_sub(1));
         let cy = chunks[2].y;
         f.set_cursor_position((cx, cy));
     }
 
     let pass_label_style = if pass_active {
-        theme::border_active()
+        t.border_active
     } else {
-        theme::label()
+        t.label
     };
     f.render_widget(
         Paragraph::new(Span::styled("  Password", pass_label_style)),
@@ -319,20 +328,26 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
     );
 
     let char_count = app.login_password.chars().count();
+    let pass_avail_w = (chunks[4].width as usize).saturating_sub(3);
+    let visible_mask_len = if pass_active && pass_avail_w > 0 {
+        char_count.min(pass_avail_w)
+    } else {
+        char_count
+    };
     let masked: String = if app.login_password.is_empty() && !pass_active {
         String::new()
     } else {
-        "*".repeat(char_count)
+        "*".repeat(visible_mask_len)
     };
     let pass_display = if masked.is_empty() && !pass_active {
-        Line::from(Span::styled("  ••••••••", theme::input_placeholder()))
+        Line::from(Span::styled("  ••••••••", t.input_placeholder))
     } else {
-        Line::from(Span::styled(format!("  {masked}"), theme::input_active()))
+        Line::from(Span::styled(format!("  {masked}"), t.input_active))
     };
     let pass_border = if pass_active {
-        theme::border_active()
+        t.border_active
     } else {
-        theme::border_dim()
+        t.border_dim
     };
     let password = Paragraph::new(pass_display).block(
         Block::default()
@@ -341,20 +356,20 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
     );
     f.render_widget(password, chunks[4]);
 
-    if pass_active {
+    if pass_active && chunks[4].width > 0 {
         let cx = chunks[4]
             .x
-            .saturating_add(char_count as u16)
-            .saturating_add(3)
+            .saturating_add(visible_mask_len as u16)
+            .saturating_add(2)
             .min(chunks[4].x + chunks[4].width.saturating_sub(1));
         let cy = chunks[4].y;
         f.set_cursor_position((cx, cy));
     }
 
     let auth_code_label_style = if auth_code_active {
-        theme::border_active()
+        t.border_active
     } else {
-        theme::label()
+        t.label
     };
     f.render_widget(
         Paragraph::new(Span::styled(
@@ -364,18 +379,22 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
         chunks[5],
     );
 
-    let auth_code_text = if app.login_auth_code.value().is_empty() && !auth_code_active {
-        Line::from(Span::styled("  123456", theme::input_placeholder()))
+    let code_avail_w = (chunks[6].width as usize).saturating_sub(3);
+    let code_scroll = if auth_code_active && code_avail_w > 0 {
+        app.login_auth_code.visual_scroll(code_avail_w)
     } else {
-        Line::from(Span::styled(
-            format!("  {}", app.login_auth_code.value()),
-            theme::input_active(),
-        ))
+        0
+    };
+    let auth_code_text = if app.login_auth_code.value().is_empty() && !auth_code_active {
+        Line::from(Span::styled("  123456", t.input_placeholder))
+    } else {
+        let vis = slice_from_display_col(app.login_auth_code.value(), code_scroll);
+        Line::from(Span::styled(format!("  {vis}"), t.input_active))
     };
     let auth_code_border = if auth_code_active {
-        theme::border_active()
+        t.border_active
     } else {
-        theme::border_dim()
+        t.border_dim
     };
     let auth_code = Paragraph::new(auth_code_text).block(
         Block::default()
@@ -384,34 +403,36 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
     );
     f.render_widget(auth_code, chunks[6]);
 
-    if auth_code_active {
-        let cx = chunks[6].x + app.login_auth_code.visual_cursor() as u16 + 3;
+    if auth_code_active && chunks[6].width > 0 {
+        let rel_cursor = app
+            .login_auth_code
+            .visual_cursor()
+            .saturating_sub(code_scroll);
+        let cx = chunks[6]
+            .x
+            .saturating_add(2)
+            .saturating_add(rel_cursor as u16)
+            .min(chunks[6].x + chunks[6].width.saturating_sub(1));
         let cy = chunks[6].y;
         f.set_cursor_position((cx, cy));
     }
 
     let help = if let Some(ref err) = app.login_error {
-        vec![Line::from(Span::styled(
-            format!("  {err}"),
-            theme::error_style(),
-        ))]
+        vec![Line::from(Span::styled(format!("  {err}"), t.error))]
     } else if email_active || pass_active || auth_code_active {
         let esc_label = if has_saved_accounts {
             "  Tab/Up/Down: field  Enter: submit  Esc: back to accounts"
         } else {
             "  Tab/Up/Down: field  Enter: submit  Esc: cancel"
         };
-        vec![Line::from(Span::styled(esc_label, theme::label()))]
+        vec![Line::from(Span::styled(esc_label, t.label))]
     } else if has_saved_accounts {
         vec![Line::from(Span::styled(
             "  Press a/l to edit fields, Esc to return to account list",
-            theme::label(),
+            t.label,
         ))]
     } else {
-        vec![Line::from(Span::styled(
-            "  Press l to log in",
-            theme::label(),
-        ))]
+        vec![Line::from(Span::styled("  Press l to log in", t.label))]
     };
 
     f.render_widget(Paragraph::new(help), chunks[7]);
@@ -421,11 +442,11 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
             Line::from(""),
             Line::from(Span::styled(
                 "  Credentials are stored in the system keychain, or in plain text",
-                theme::label(),
+                t.label,
             )),
             Line::from(Span::styled(
                 "  under ~/.ipatool/accounts/<id>/credentials.json when unavailable.",
-                theme::label(),
+                t.label,
             )),
         ])
         .wrap(Wrap { trim: false }),
@@ -433,9 +454,9 @@ fn render_login_form(f: &mut Frame, app: &App_, area: Rect) {
     );
 }
 
-fn detail_line<'a>(label: &'a str, value: &'a str) -> Line<'a> {
+fn detail_line<'a>(label: &'a str, value: &'a str, theme: &Theme) -> Line<'a> {
     Line::from(vec![
-        Span::styled(format!("{label}: "), theme::label()),
-        Span::styled(value, theme::value()),
+        Span::styled(format!("{label}: "), theme.label),
+        Span::styled(value, theme.value),
     ])
 }
