@@ -148,7 +148,7 @@ APP_DESCRIPTION_ZH = (
     "官方正版安装包，保留完整 FairPlay 签名保护。"
 )
 
-# Keep in sync with `ios/Sources/Info.plist` (`NSLocalNetworkUsageDescription`).
+# Keep in sync with `ios/project.yml` and `ios/Resources/en.lproj/InfoPlist.strings` (`NSLocalNetworkUsageDescription`).
 LOCAL_NETWORK_USAGE_DESCRIPTION = (
     "Used only as an offline fallback on iOS 15–16 to resolve the on-device "
     "loopback OTA server."

@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-import plistlib
+import json
+import re
 import struct
 import sys
 import unittest
@@ -41,6 +42,31 @@ def read_jpeg_size(path: Path) -> tuple[int, int]:
             return width, height
         pos += length
     raise AssertionError(f"Could not find SOF marker in {path}")
+
+
+def read_project_yml_string(path: Path, key: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(rf"^\s*{re.escape(key)}:\s*(.+?)\s*$", text, re.MULTILINE)
+    if not match:
+        raise AssertionError(f"Could not find {key} in {path}")
+    raw = match.group(1)
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        return json.loads(raw)
+    if len(raw) >= 2 and raw[0] == "'" and raw[-1] == "'":
+        return raw[1:-1].replace("''", "'")
+    return raw
+
+
+def read_strings_entry(path: Path, key: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(
+        rf'^\s*"{re.escape(key)}"\s*=\s*("(?:[^"\\]|\\.)*")\s*;',
+        text,
+        re.MULTILINE,
+    )
+    if not match:
+        raise AssertionError(f"Could not find {key} in {path}")
+    return json.loads(match.group(1))
 
 
 SAMPLE_RELEASE_BODY = """## Release Notes
@@ -141,7 +167,7 @@ class GenerateAltStoreSourceTests(unittest.TestCase):
             self.assertLessEqual(shot["width"], 32767)
             self.assertLessEqual(shot["height"], 32767)
 
-        # App permissions stay aligned with Info.plist
+        # App permissions stay aligned with iOS Info.plist metadata
         privacy = app["appPermissions"]["privacy"]
         self.assertEqual(
             privacy["NSLocalNetworkUsageDescription"],
@@ -177,11 +203,15 @@ class GenerateAltStoreSourceTests(unittest.TestCase):
                 f"Dimension mismatch for {rel_path}",
             )
 
-        info_plist_path = REPO_ROOT / "ios/Sources/Info.plist"
-        with info_plist_path.open("rb") as f:
-            plist = plistlib.load(f)
+        project_yml_path = REPO_ROOT / "ios/project.yml"
         self.assertEqual(
-            plist["NSLocalNetworkUsageDescription"],
+            read_project_yml_string(project_yml_path, "NSLocalNetworkUsageDescription"),
+            gen.LOCAL_NETWORK_USAGE_DESCRIPTION,
+        )
+
+        en_info_plist_strings = REPO_ROOT / "ios/Resources/en.lproj/InfoPlist.strings"
+        self.assertEqual(
+            read_strings_entry(en_info_plist_strings, "NSLocalNetworkUsageDescription"),
             gen.LOCAL_NETWORK_USAGE_DESCRIPTION,
         )
 
