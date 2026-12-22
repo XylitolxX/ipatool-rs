@@ -105,6 +105,7 @@ ALL_SCENES = [
     "diagnostics_page",
     "ca_guide_sheet",
     "storefront_sheet",
+    "terms_confirm_alert",
     "toast_banner",
     "update_toast",
 ]
@@ -121,6 +122,7 @@ SHEET_SCENES = {
     "add_account_2fa",
     "ca_guide_sheet",
     "storefront_sheet",
+    "terms_confirm_alert",
     "toast_banner",
     "update_toast",
 }

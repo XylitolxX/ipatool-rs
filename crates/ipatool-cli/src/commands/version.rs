@@ -6,8 +6,9 @@ use ipatool_core::client::AppleClient;
 use ipatool_core::model::{Account, AccountId, Platform};
 
 use super::{
-    RegionOrAccountHintError, is_empty_song_list_error, maybe_emit_cross_region_hint,
-    reauth_or_fail, resolve_app_id_or_purchased, version_not_found_error,
+    RegionOrAccountHintError, accept_terms_with_confirmation, is_empty_song_list_error,
+    maybe_emit_cross_region_hint, reauth_or_fail, resolve_app_id_or_purchased,
+    version_not_found_error,
 };
 use crate::output::{self, OutputFormat};
 
@@ -22,6 +23,8 @@ pub async fn list(
     bundle_identifier: Option<&str>,
     platform: Platform,
     account: &Account,
+    accept_terms: bool,
+    non_interactive: bool,
     explicit_account: bool,
     format: OutputFormat,
 ) -> Result<()> {
@@ -33,6 +36,8 @@ pub async fn list(
         bundle_identifier,
         platform,
         account,
+        accept_terms,
+        non_interactive,
         format,
     )
     .await
@@ -48,6 +53,8 @@ async fn list_inner(
     bundle_identifier: Option<&str>,
     platform: Platform,
     account: &Account,
+    accept_terms: bool,
+    non_interactive: bool,
     format: OutputFormat,
 ) -> Result<()> {
     let mut account = account.clone();
@@ -63,38 +70,42 @@ async fn list_inner(
         false,
     )
     .await?;
-    let mut result = None;
-    let mut last_error = None;
+    let mut reauth_attempts = 0u32;
+    let mut terms_reauthed = false;
+    let mut terms_accepted = false;
 
-    for attempt in 0..MAX_VERSION_ATTEMPTS {
+    let result = loop {
         match api::versions::list_versions_for_platform(client, resolved_app_id, &account, platform)
             .await
         {
-            Ok(versions) => {
-                result = Some(versions);
-                break;
+            Ok(versions) => break versions,
+            Err(e) if e.is_terms_acceptance_required() => {
+                accept_terms_with_confirmation(
+                    client,
+                    store,
+                    account_id,
+                    &mut account,
+                    accept_terms,
+                    non_interactive,
+                    &mut terms_reauthed,
+                    &mut terms_accepted,
+                )
+                .await?;
             }
             Err(e) if e.is_license_not_found() => {
                 return Err(license_not_found_error(bundle_identifier, platform));
             }
-            Err(e) if e.is_token_expired() && attempt + 1 < MAX_VERSION_ATTEMPTS => {
-                last_error = Some(e.to_string());
-                eprintln!(
-                    "Token expired, re-authenticating (attempt {})...",
-                    attempt + 1
-                );
+            Err(e) if e.is_token_expired() && reauth_attempts + 1 < MAX_VERSION_ATTEMPTS => {
+                reauth_attempts += 1;
+                eprintln!("Token expired, re-authenticating (attempt {reauth_attempts})...");
                 account = reauth_or_fail(client, store, account_id, &account).await?;
+            }
+            Err(e) if e.is_token_expired() => {
+                return Err(e).context("failed to list versions after retries");
             }
             Err(e) => return Err(e).context("failed to list versions"),
         }
-    }
-
-    let result = result.with_context(|| {
-        last_error.map_or_else(
-            || "failed to list versions after retries".to_string(),
-            |e| format!("failed to list versions after retries: {e}"),
-        )
-    })?;
+    };
 
     match format {
         OutputFormat::Text => {
@@ -137,6 +148,8 @@ pub async fn meta(
     version_id: &str,
     platform: Platform,
     account: &Account,
+    accept_terms: bool,
+    non_interactive: bool,
     explicit_account: bool,
     format: OutputFormat,
 ) -> Result<()> {
@@ -149,6 +162,8 @@ pub async fn meta(
         version_id,
         platform,
         account,
+        accept_terms,
+        non_interactive,
         format,
     )
     .await
@@ -165,6 +180,8 @@ async fn meta_inner(
     version_id: &str,
     platform: Platform,
     account: &Account,
+    accept_terms: bool,
+    non_interactive: bool,
     format: OutputFormat,
 ) -> Result<()> {
     let mut account = account.clone();
@@ -181,10 +198,11 @@ async fn meta_inner(
     )
     .await?;
 
-    let mut result = None;
-    let mut last_error = None;
+    let mut reauth_attempts = 0u32;
+    let mut terms_reauthed = false;
+    let mut terms_accepted = false;
 
-    for attempt in 0..MAX_VERSION_ATTEMPTS {
+    let result = loop {
         match api::versions::get_version_metadata_for_platform(
             client,
             resolved_app_id,
@@ -194,9 +212,19 @@ async fn meta_inner(
         )
         .await
         {
-            Ok(metadata) => {
-                result = Some(metadata);
-                break;
+            Ok(metadata) => break metadata,
+            Err(e) if e.is_terms_acceptance_required() => {
+                accept_terms_with_confirmation(
+                    client,
+                    store,
+                    account_id,
+                    &mut account,
+                    accept_terms,
+                    non_interactive,
+                    &mut terms_reauthed,
+                    &mut terms_accepted,
+                )
+                .await?;
             }
             Err(e) if e.is_license_not_found() => {
                 return Err(license_not_found_error(bundle_identifier, platform));
@@ -208,24 +236,17 @@ async fn meta_inner(
                     bundle_identifier,
                 ));
             }
-            Err(e) if e.is_token_expired() && attempt + 1 < MAX_VERSION_ATTEMPTS => {
-                last_error = Some(e.to_string());
-                eprintln!(
-                    "Token expired, re-authenticating (attempt {})...",
-                    attempt + 1
-                );
+            Err(e) if e.is_token_expired() && reauth_attempts + 1 < MAX_VERSION_ATTEMPTS => {
+                reauth_attempts += 1;
+                eprintln!("Token expired, re-authenticating (attempt {reauth_attempts})...");
                 account = reauth_or_fail(client, store, account_id, &account).await?;
+            }
+            Err(e) if e.is_token_expired() => {
+                return Err(e).context("failed to get version metadata after retries");
             }
             Err(e) => return Err(e).context("failed to get version metadata"),
         }
-    }
-
-    let result = result.with_context(|| {
-        last_error.map_or_else(
-            || "failed to get version metadata after retries".to_string(),
-            |e| format!("failed to get version metadata after retries: {e}"),
-        )
-    })?;
+    };
 
     match format {
         OutputFormat::Text => {

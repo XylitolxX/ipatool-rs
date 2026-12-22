@@ -59,8 +59,38 @@ pub enum InputMode {
     LoginAuthCode,
     EditAccountAlias,
     Popup(String),
+    TermsConfirm,
     OtaInstall,
     VersionPicker,
+}
+
+#[derive(Debug, Clone)]
+pub enum PendingTermsRetry {
+    Purchase {
+        app: App,
+        platform: Platform,
+    },
+    VersionPicker {
+        seq: u64,
+    },
+    VersionMeta {
+        seq: u64,
+        external_version_id: String,
+    },
+    Download {
+        download_id: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct TermsConfirmState {
+    pub account_id: AccountId,
+    pub account_email: String,
+    pub account_country: String,
+    pub app_name: String,
+    pub retries: Vec<PendingTermsRetry>,
+    pub is_submitting: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +228,7 @@ pub struct App_ {
 
     pub version_picker: Option<VersionPickerState>,
     pub version_picker_seq: u64,
+    pub terms_confirm: Option<TermsConfirmState>,
 
     pub account: Option<Account>,
     pub account_id: Option<AccountId>,
@@ -304,6 +335,7 @@ impl App_ {
 
             version_picker: None,
             version_picker_seq: 0,
+            terms_confirm: None,
 
             account,
             account_id,

@@ -239,7 +239,8 @@ const TERMS_TYPE: &str = "MZStore.NewTermsAndConditionsStatement";
 const TERMS_CHECK_LOGIN_REQUIRED: &str = "MZFinance.TermsCheckLoginRequired";
 
 fn purchase_outcome(dict: &HashMap<String, plist::Value>) -> Result<(), ClientError> {
-    if is_terms_page_action(dict) {
+    let doc_type = dict.get("jingleDocType").and_then(plist::Value::as_string);
+    if doc_type != Some("purchaseSuccess") && crate::error::is_terms_page_action(dict) {
         return Err(StoreError::TermsAcceptanceRequired.into());
     }
 
@@ -251,7 +252,6 @@ fn purchase_outcome(dict: &HashMap<String, plist::Value>) -> Result<(), ClientEr
         return Err(err.into());
     }
 
-    let doc_type = dict.get("jingleDocType").and_then(plist::Value::as_string);
     if doc_type == Some("purchaseSuccess") {
         return Ok(());
     }
@@ -276,23 +276,6 @@ fn purchase_outcome(dict: &HashMap<String, plist::Value>) -> Result<(), ClientEr
         tracing::warn!(doc_type, "purchase did not succeed");
     }
     Err(StoreError::PurchaseFailed.into())
-}
-
-/// Apple points at the terms page with a `buyProductFailure` document that has
-/// no failure code; the `3038` code is mapped in `StoreError::from_failure`.
-fn is_terms_page_action(dict: &HashMap<String, plist::Value>) -> bool {
-    if dict.get("jingleDocType").and_then(plist::Value::as_string) != Some("buyProductFailure") {
-        return false;
-    }
-    dict.get("action")
-        .and_then(plist::Value::as_dictionary)
-        .is_some_and(|action| {
-            action.get("kind").and_then(plist::Value::as_string) == Some("Goto")
-                && action
-                    .get("url")
-                    .and_then(plist::Value::as_string)
-                    .is_some_and(|url| url.contains("termsPage"))
-        })
 }
 
 /// Accepts the account's pending App Store terms and returns the version that
@@ -330,7 +313,7 @@ async fn fetch_terms_version(
     terms_version(&info).ok_or_else(|| {
         ClientError::UnexpectedResponse(format!(
             "terms info returned no version: {}",
-            String::from_utf8_lossy(&body)
+            truncate_terms_error_body(&String::from_utf8_lossy(&body))
         ))
     })
 }
@@ -376,8 +359,22 @@ fn require_current_terms(value: &serde_json::Value) -> Result<(), ClientError> {
         Ok(())
     } else {
         Err(ClientError::UnexpectedResponse(format!(
-            "Apple did not confirm terms acceptance: {value}"
+            "Apple did not confirm terms acceptance: {}",
+            truncate_terms_error_body(&value.to_string())
         )))
+    }
+}
+
+const MAX_TERMS_ERROR_BODY_CHARS: usize = 200;
+
+fn truncate_terms_error_body(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let truncated: String = chars.by_ref().take(MAX_TERMS_ERROR_BODY_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{truncated}...")
+    } else {
+        truncated
     }
 }
 
@@ -423,7 +420,7 @@ fn classify_terms_response(
     if !status.is_success() {
         return Err(ClientError::UnexpectedResponse(format!(
             "terms request returned HTTP {status}: {}",
-            String::from_utf8_lossy(body)
+            truncate_terms_error_body(&String::from_utf8_lossy(body))
         )));
     }
 
@@ -437,7 +434,7 @@ fn classify_terms_response(
     {
         return Err(ClientError::UnexpectedResponse(format!(
             "terms request failed with status {status}: {}",
-            String::from_utf8_lossy(body)
+            truncate_terms_error_body(&String::from_utf8_lossy(body))
         )));
     }
     Ok(value)
@@ -569,6 +566,18 @@ mod tests {
     fn non_zero_terms_status_is_an_error() {
         let err = classify_terms_response(reqwest::StatusCode::OK, br#"{"status":1}"#).unwrap_err();
         assert!(err.to_string().contains("status 1"));
+    }
+
+    #[test]
+    fn oversized_terms_error_body_is_truncated() {
+        let long_html = format!("<html>{}</html>", "错误".repeat(200));
+        let err = classify_terms_response(reqwest::StatusCode::BAD_GATEWAY, long_html.as_bytes())
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("502"));
+        assert!(msg.ends_with("..."));
+        assert!(msg.chars().count() < long_html.chars().count());
+        assert!(msg.chars().count() <= 280);
     }
 
     #[test]

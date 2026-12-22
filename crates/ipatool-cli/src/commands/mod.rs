@@ -7,6 +7,8 @@ pub mod purchases;
 pub mod search;
 pub mod version;
 
+use std::io::IsTerminal;
+
 use anyhow::{Context, Result};
 
 use ipatool_core::account_store::AccountStore;
@@ -71,8 +73,112 @@ pub(crate) fn map_reauth_error_for_refresh(err: anyhow::Error) -> ClientError {
     ClientError::ReauthFailed(format!("{err:#}"))
 }
 
+/// Shared message shown when Apple still rejects an operation after terms were already accepted once.
+pub(crate) const TERMS_STILL_REQUIRED_MSG: &str =
+    "Apple still requires accepting the App Store terms; try accepting them in the App Store app";
+
+/// Parses an explicit interactive yes/no confirmation. Defaults to `false` for
+/// empty input or anything other than `y` / `yes` (case-insensitive).
+pub(crate) fn parse_yes_no_confirmation(input: &str) -> bool {
+    matches!(input.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn prompt_accept_terms_confirmation(account: &Account) -> Result<bool> {
+    let cc = country_code_from_store_front(&account.store_front).unwrap_or("??");
+    eprintln!(
+        "Apple requires accepting the current App Store terms for {} [{cc}].",
+        account.email
+    );
+    eprint!("Accept and continue? [y/N]: ");
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .context("failed to read terms confirmation from stdin")?;
+    Ok(parse_yes_no_confirmation(&line))
+}
+
+/// Accepts Apple's current App Store terms after explicit user opt-in (either via
+/// `--accept-terms` or an interactive `[y/N]` confirmation prompt), retrying once
+/// after re-authentication if the session token has expired.
+#[allow(clippy::too_many_arguments)]
+pub async fn accept_terms_with_confirmation(
+    client: &AppleClient,
+    store: &AccountStore,
+    account_id: &AccountId,
+    account: &mut Account,
+    accept_terms_flag: bool,
+    non_interactive: bool,
+    reauthed: &mut bool,
+    terms_accepted: &mut bool,
+) -> Result<()> {
+    let interactive_tty = !non_interactive && std::io::stdin().is_terminal();
+    accept_terms_with_confirmation_using(
+        account,
+        accept_terms_flag,
+        interactive_tty,
+        reauthed,
+        terms_accepted,
+        prompt_accept_terms_confirmation,
+        |acc| async move { ipatool_core::api::purchase::accept_terms(client, &acc).await },
+        |acc| async move { reauth_or_fail(client, store, account_id, &acc).await },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn accept_terms_with_confirmation_using<P, A, AFut, R, RFut>(
+    account: &mut Account,
+    accept_terms_flag: bool,
+    interactive_tty: bool,
+    reauthed: &mut bool,
+    terms_accepted: &mut bool,
+    mut prompt: P,
+    mut accept_fn: A,
+    mut reauth_fn: R,
+) -> Result<()>
+where
+    P: FnMut(&Account) -> Result<bool>,
+    A: FnMut(Account) -> AFut,
+    AFut: std::future::Future<Output = std::result::Result<u64, ClientError>>,
+    R: FnMut(Account) -> RFut,
+    RFut: std::future::Future<Output = Result<Account>>,
+{
+    if *terms_accepted {
+        return Err(anyhow::anyhow!("{TERMS_STILL_REQUIRED_MSG}"));
+    }
+
+    if !accept_terms_flag {
+        if !interactive_tty {
+            return Err(terms_opt_in_error());
+        }
+        if !prompt(account)? {
+            return Err(terms_declined_error());
+        }
+    }
+
+    eprintln!("Accepting the current App Store terms...");
+    loop {
+        match accept_fn(account.clone()).await {
+            Ok(version) => {
+                eprintln!("Accepted App Store terms (version {version})");
+                *terms_accepted = true;
+                return Ok(());
+            }
+            Err(e) if e.is_token_expired() && !*reauthed => {
+                eprintln!("Token expired, re-authenticating...");
+                let renewed = reauth_fn(account.clone()).await?;
+                *account = renewed;
+                *reauthed = true;
+            }
+            Err(e) => return Err(e).context("failed to accept App Store terms"),
+        }
+    }
+}
+
 /// Runs a purchase for an app, allowing at most one re-authentication and one
-/// opt-in acceptance of Apple's terms across the whole flow.
+/// opt-in acceptance of Apple's terms across the caller's flow.
 #[allow(clippy::too_many_arguments)]
 pub async fn purchase_with_recovery(
     client: &AppleClient,
@@ -82,9 +188,10 @@ pub async fn purchase_with_recovery(
     platform: Platform,
     account: &mut Account,
     accept_terms: bool,
+    non_interactive: bool,
+    terms_accepted: &mut bool,
 ) -> Result<()> {
     let mut reauthed = false;
-    let mut terms_accepted = false;
 
     loop {
         match ipatool_core::api::purchase::purchase_with_platform(client, app_id, account, platform)
@@ -92,26 +199,17 @@ pub async fn purchase_with_recovery(
         {
             Ok(()) => return Ok(()),
             Err(e) if e.is_terms_acceptance_required() => {
-                if !accept_terms {
-                    return Err(terms_opt_in_error());
-                }
-                if terms_accepted {
-                    return Err(e).context("Apple still requires accepting the App Store terms");
-                }
-                eprintln!("Accepting the current App Store terms...");
-                match ipatool_core::api::purchase::accept_terms(client, account).await {
-                    Ok(version) => {
-                        eprintln!("Accepted App Store terms (version {version})");
-                        terms_accepted = true;
-                    }
-                    Err(e) if e.is_token_expired() && !reauthed => {
-                        eprintln!("Token expired, re-authenticating...");
-                        let renewed = reauth_or_fail(client, store, account_id, account).await?;
-                        *account = renewed;
-                        reauthed = true;
-                    }
-                    Err(e) => return Err(e).context("failed to accept App Store terms"),
-                }
+                accept_terms_with_confirmation(
+                    client,
+                    store,
+                    account_id,
+                    account,
+                    accept_terms,
+                    non_interactive,
+                    &mut reauthed,
+                    terms_accepted,
+                )
+                .await?;
             }
             Err(e) if e.is_token_expired() && !reauthed => {
                 eprintln!("Token expired, re-authenticating...");
@@ -124,12 +222,20 @@ pub async fn purchase_with_recovery(
     }
 }
 
-/// The message shown when Apple blocks a purchase behind a terms update and the
-/// caller did not opt in to accepting it.
+/// The message shown when Apple blocks an operation behind pending App Store terms
+/// (for a new account or updated terms) and interactive confirmation is unavailable.
 pub fn terms_opt_in_error() -> anyhow::Error {
     anyhow::anyhow!(
-        "Apple requires accepting the updated App Store terms before this purchase can \
-         complete; re-run with --accept-terms to accept them"
+        "Apple requires accepting the current App Store terms before continuing; \
+         re-run interactively to confirm or pass --accept-terms"
+    )
+}
+
+/// The message shown when the user declines the interactive terms confirmation prompt.
+pub fn terms_declined_error() -> anyhow::Error {
+    anyhow::anyhow!(
+        "App Store terms acceptance was declined; confirm when prompted, pass --accept-terms, \
+         or accept the terms in the App Store app"
     )
 }
 
@@ -537,5 +643,147 @@ mod tests {
             assert!(!mapped.is_unrecoverable_auth());
             assert!(!mapped.is_token_expired());
         }
+    }
+
+    #[test]
+    fn parse_yes_no_confirmation_defaults_to_no() {
+        for yes in ["y", "Y", "yes", "YES", "  Yes \n"] {
+            assert!(super::parse_yes_no_confirmation(yes), "{yes:?}");
+        }
+        for no in ["", " ", "\n", "n", "N", "no", "NO", "yep", "1", "true"] {
+            assert!(!super::parse_yes_no_confirmation(no), "{no:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn accept_terms_confirmation_enforces_opt_in_and_single_reauth() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use ipatool_core::error::StoreError;
+        use ipatool_core::model::Account;
+
+        let sample_account = || Account {
+            email: "new.user@example.com".into(),
+            password_token: "old-token".into(),
+            directory_services_id: "1001".into(),
+            name: "New User".into(),
+            store_front: "143441-1,29".into(),
+            pod: None,
+            password: Some("secret".into()),
+        };
+
+        // 1. Non-interactive without --accept-terms refuses without prompting or calling Apple.
+        let mut acc = sample_account();
+        let mut reauthed = false;
+        let mut accepted = false;
+        let prompt_calls = Arc::new(AtomicUsize::new(0));
+        let accept_calls = Arc::new(AtomicUsize::new(0));
+        let pc = Arc::clone(&prompt_calls);
+        let ac = Arc::clone(&accept_calls);
+        let err = super::accept_terms_with_confirmation_using(
+            &mut acc,
+            false,
+            false,
+            &mut reauthed,
+            &mut accepted,
+            move |_| {
+                pc.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            },
+            move |_| {
+                let ac = Arc::clone(&ac);
+                async move {
+                    ac.fetch_add(1, Ordering::SeqCst);
+                    Ok(1)
+                }
+            },
+            |a| async move { Ok(a) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("--accept-terms"), "{err}");
+        assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(accept_calls.load(Ordering::SeqCst), 0);
+        assert!(!accepted);
+
+        // 2. Interactive user declining refuses without calling Apple.
+        let ac = Arc::clone(&accept_calls);
+        let err = super::accept_terms_with_confirmation_using(
+            &mut acc,
+            false,
+            true,
+            &mut reauthed,
+            &mut accepted,
+            |_| Ok(false),
+            move |_| {
+                let ac = Arc::clone(&ac);
+                async move {
+                    ac.fetch_add(1, Ordering::SeqCst);
+                    Ok(1)
+                }
+            },
+            |a| async move { Ok(a) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("declined"), "{err}");
+        assert_eq!(accept_calls.load(Ordering::SeqCst), 0);
+        assert!(!accepted);
+
+        // 3. Interactive user confirming accepts with single re-auth recovery and marks `accepted`.
+        let reauth_calls = Arc::new(AtomicUsize::new(0));
+        let rc = Arc::clone(&reauth_calls);
+        let ac = Arc::clone(&accept_calls);
+        super::accept_terms_with_confirmation_using(
+            &mut acc,
+            false,
+            true,
+            &mut reauthed,
+            &mut accepted,
+            |_| Ok(true),
+            move |a| {
+                let ac = Arc::clone(&ac);
+                async move {
+                    let n = ac.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        Err(ClientError::Store(StoreError::PasswordTokenExpired))
+                    } else {
+                        assert_eq!(a.password_token, "fresh-token");
+                        Ok(290_571)
+                    }
+                }
+            },
+            move |mut a| {
+                let rc = Arc::clone(&rc);
+                async move {
+                    rc.fetch_add(1, Ordering::SeqCst);
+                    a.password_token = "fresh-token".into();
+                    Ok(a)
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(accepted);
+        assert!(reauthed);
+        assert_eq!(acc.password_token, "fresh-token");
+        assert_eq!(reauth_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(accept_calls.load(Ordering::SeqCst), 2);
+
+        // 4. Subsequent terms-required error after already accepting fails instead of looping.
+        let err = super::accept_terms_with_confirmation_using(
+            &mut acc,
+            true,
+            true,
+            &mut reauthed,
+            &mut accepted,
+            |_| Ok(true),
+            |_| async { Ok(290_571) },
+            |a| async move { Ok(a) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("still requires"), "{err}");
     }
 }

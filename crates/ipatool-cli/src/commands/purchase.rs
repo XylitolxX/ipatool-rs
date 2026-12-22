@@ -17,6 +17,7 @@ pub async fn purchase(
     platform: Platform,
     account: &Account,
     accept_terms: bool,
+    non_interactive: bool,
     explicit_account: bool,
     format: crate::output::OutputFormat,
 ) -> Result<()> {
@@ -28,6 +29,7 @@ pub async fn purchase(
         platform,
         account,
         accept_terms,
+        non_interactive,
         format,
     )
     .await
@@ -43,6 +45,7 @@ async fn purchase_inner(
     platform: Platform,
     account: &Account,
     accept_terms: bool,
+    non_interactive: bool,
     _format: crate::output::OutputFormat,
 ) -> Result<()> {
     let country = country_code_from_store_front(&account.store_front).unwrap_or("US");
@@ -65,6 +68,7 @@ async fn purchase_inner(
     );
 
     let mut account = account.clone();
+    let mut terms_accepted = false;
     purchase_with_recovery(
         client,
         store,
@@ -73,6 +77,8 @@ async fn purchase_inner(
         platform,
         &mut account,
         accept_terms,
+        non_interactive,
+        &mut terms_accepted,
     )
     .await?;
 

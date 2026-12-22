@@ -620,6 +620,14 @@ private struct PersistedActiveDownload: Codable {
     }
 }
 
+struct PendingTermsAcceptancePrompt {
+    let accountId: String
+    let accountEmail: String
+    let accountCountryCode: String
+    var onAccepted: [() -> Void]
+    var onFailed: [(Error) -> Void]
+}
+
 // MARK: - App Store Catalog, Account & Orchestration Model
 
 @MainActor
@@ -652,7 +660,9 @@ final class AppStoreModel: ObservableObject {
     @Published var otaCaFingerprint: String = ""
 
     @Published var alertMessage: String?
+    @Published var pendingTermsPrompt: PendingTermsAcceptancePrompt?
 
+    private var acceptingTermsPrompt: PendingTermsAcceptancePrompt?
     private var runningTasks: [String: (seq: UInt64, task: Task<Void, Never>)] = [:]
     private var downloadTaskSeq: UInt64 = 0
     private var purchasesSeq: UInt64 = 0
@@ -1324,6 +1334,120 @@ final class AppStoreModel: ObservableObject {
         }
     }
 
+    #if DEBUG
+    func presentFixtureTermsPromptIfNeeded() {
+        guard pendingTermsPrompt == nil else { return }
+        let sampleAccount = UiFixtureData.accounts[1]
+        pendingTermsPrompt = PendingTermsAcceptancePrompt(
+            accountId: sampleAccount.id,
+            accountEmail: sampleAccount.email,
+            accountCountryCode: sampleAccount.countryCode,
+            onAccepted: [],
+            onFailed: []
+        )
+    }
+    #endif
+
+    @discardableResult
+    func requestTermsAcceptance(
+        accountId: String,
+        onAccepted: @escaping () -> Void,
+        onFailed: @escaping (Error) -> Void = { _ in }
+    ) -> Bool {
+        if var existing = pendingTermsPrompt, existing.accountId == accountId {
+            existing.onAccepted.append(onAccepted)
+            existing.onFailed.append(onFailed)
+            pendingTermsPrompt = existing
+            return true
+        }
+        if var inFlight = acceptingTermsPrompt, inFlight.accountId == accountId {
+            inFlight.onAccepted.append(onAccepted)
+            inFlight.onFailed.append(onFailed)
+            acceptingTermsPrompt = inFlight
+            return true
+        }
+        guard pendingTermsPrompt == nil, acceptingTermsPrompt == nil else {
+            return false
+        }
+
+        guard let matchedAccount = accounts.first(where: { $0.id == accountId })
+            ?? (account?.id == accountId ? account : nil)
+        else {
+            return false
+        }
+        let country = matchedAccount.countryCode.isEmpty
+            ? selectedCountry
+            : matchedAccount.countryCode
+
+        pendingTermsPrompt = PendingTermsAcceptancePrompt(
+            accountId: accountId,
+            accountEmail: matchedAccount.email,
+            accountCountryCode: country,
+            onAccepted: [onAccepted],
+            onFailed: [onFailed]
+        )
+        return true
+    }
+
+    func confirmPendingTermsAcceptance() {
+        guard let prompt = pendingTermsPrompt else { return }
+        pendingTermsPrompt = nil
+
+        guard let core else {
+            #if DEBUG
+            toast.show(
+                L10n.tr("terms.toast.accepted"),
+                systemImage: "checkmark.circle.fill"
+            )
+            #endif
+            return
+        }
+
+        acceptingTermsPrompt = prompt
+        toast.show(
+            L10n.tr("terms.alert.accepting"),
+            systemImage: "doc.text.magnifyingglass",
+            durationNs: 10_000_000_000
+        )
+
+        Task {
+            do {
+                let version = try await core.acceptTermsForAccount(accountId: prompt.accountId)
+                let completed = acceptingTermsPrompt ?? prompt
+                acceptingTermsPrompt = nil
+                DiagnosticLogger.shared.log(
+                    "Accepted App Store terms (version=\(version), region=\(completed.accountCountryCode))",
+                    level: .info,
+                    category: "Store"
+                )
+                toast.show(
+                    L10n.tr("terms.toast.accepted"),
+                    systemImage: "checkmark.circle.fill"
+                )
+                for callback in completed.onAccepted {
+                    callback()
+                }
+            } catch {
+                let failed = acceptingTermsPrompt ?? prompt
+                acceptingTermsPrompt = nil
+                toast.dismiss()
+                DiagnosticLogger.shared.log(
+                    "Accept App Store terms failed (region=\(failed.accountCountryCode)): \(error.localizedDescription)",
+                    level: .error,
+                    category: "Store"
+                )
+                for callback in failed.onFailed {
+                    callback(error)
+                }
+                alertMessage = L10n.fmt("terms.error.accept_failed", Formatters.friendlyError(error))
+            }
+        }
+    }
+
+    func cancelPendingTermsAcceptance() {
+        pendingTermsPrompt = nil
+    }
+
     func clearAssetCache() {
         guard let core else { return }
         do {
@@ -1419,12 +1543,12 @@ final class AppStoreModel: ObservableObject {
             category: "Download"
         )
 
-        launchDownloadExecution(taskId: taskKey, cancelToken: token)
+        launchDownloadExecution(taskId: taskKey, cancelToken: token, allowTermsPrompt: true)
     }
 
     /// Resumes a paused or failed download task in place, reusing the persisted `.partial`
     /// file on disk via HTTP `Range` and pinning to the task's original `accountId`.
-    func resumeDownload(id: String) {
+    func resumeDownload(id: String, allowTermsPrompt: Bool = true) {
         guard core != nil else {
             alertMessage = startupError ?? L10n.tr("error.core_not_ready")
             return
@@ -1450,7 +1574,11 @@ final class AppStoreModel: ObservableObject {
         downloads.syncHasRunningDownloads()
         persistActiveDownloadsNow()
 
-        launchDownloadExecution(taskId: id, cancelToken: freshToken)
+        launchDownloadExecution(
+            taskId: id,
+            cancelToken: freshToken,
+            allowTermsPrompt: allowTermsPrompt
+        )
     }
 
     /// Stops a running download but keeps its `.partial` file, so Resume continues from there.
@@ -1488,7 +1616,11 @@ final class AppStoreModel: ObservableObject {
         }
     }
 
-    private func launchDownloadExecution(taskId: String, cancelToken: FfiCancelToken) {
+    private func launchDownloadExecution(
+        taskId: String,
+        cancelToken: FfiCancelToken,
+        allowTermsPrompt: Bool
+    ) {
         guard let core else { return }
 
         let previousTask = runningTasks[taskId]?.task
@@ -1555,6 +1687,46 @@ final class AppStoreModel: ObservableObject {
                 // Paused (the task stays for Resume) or removed (the task is gone already).
                 persistActiveDownloadsNow()
                 refreshCacheBytesInBackground()
+            } catch FfiError.TermsAcceptanceRequired {
+                DiagnosticLogger.shared.log(
+                    "Download requires App Store terms acceptance: bundleId=\(bundleId) platform=\(platform) allowPrompt=\(allowTermsPrompt)",
+                    level: .warn,
+                    category: "Download"
+                )
+                let message = allowTermsPrompt
+                    ? L10n.tr("error.terms_acceptance_required")
+                    : L10n.tr("terms.error.still_required")
+                if let failedTask = downloads.activeDownloads.first(where: {
+                    $0.id == taskId && $0.cancelToken === cancelToken
+                }) {
+                    failedTask.markFailed(message: message)
+                    downloads.syncHasRunningDownloads()
+                    persistActiveDownloadsNow()
+                }
+                refreshCacheBytesInBackground()
+                if allowTermsPrompt {
+                    requestTermsAcceptance(
+                        accountId: accountId,
+                        onAccepted: { [weak self] in
+                            self?.resumeDownload(id: taskId, allowTermsPrompt: false)
+                        },
+                        onFailed: { [weak self] err in
+                            guard let self,
+                                  let failedTask = self.downloads.activeDownloads.first(where: {
+                                      $0.id == taskId
+                                  }),
+                                  failedTask.isResumable
+                            else { return }
+                            failedTask.markFailed(
+                                message: L10n.fmt(
+                                    "terms.error.accept_failed",
+                                    Formatters.friendlyError(err)
+                                )
+                            )
+                            self.persistActiveDownloadsNow()
+                        }
+                    )
+                }
             } catch {
                 // Keep the task in `activeDownloads` with its persisted progress so the user can tap
                 // "Resume" after switching Wi-Fi / Cellular / VPN without losing downloaded bytes!

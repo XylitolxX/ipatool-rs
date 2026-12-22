@@ -39,6 +39,7 @@
 "error.invalid_credentials" = "账号、密码或验证码错误：%@";
 "error.not_authenticated" = "请先在「账号」页登录 Apple ID。";
 "error.license_required" = "未持有该应用许可：%@";
+"error.terms_acceptance_required" = "需先同意 App Store 条款。";
 "error.cancelled" = "已取消。";
 "error.network" = "网络错误：%@";
 "error.store" = "App Store 错误：%@";
@@ -303,3 +304,12 @@
 "about.link.telegram" = "Telegram 群";
 "about.link.issues" = "反馈问题";
 "about.link.releases" = "所有版本";
+
+/* App Store Terms Confirmation */
+"terms.alert.title" = "同意 App Store 条款";
+"terms.alert.message" = "确认后将为 %@（%@）接受最新 App Store 条款并继续。";
+"terms.alert.accept_button" = "同意";
+"terms.alert.accepting" = "正在提交确认…";
+"terms.toast.accepted" = "已同意 App Store 条款";
+"terms.error.still_required" = "仍需确认 App Store 条款，请在系统 App Store 中完成。";
+"terms.error.accept_failed" = "无法同意 App Store 条款：%@";

@@ -21,7 +21,7 @@ struct RootTabView: View {
     private var searchTabContent: some View {
         #if DEBUG
         switch fixtureScene {
-        case .searchResults, .toastBanner, .updateToast:
+        case .searchResults, .toastBanner, .updateToast, .termsConfirmAlert:
             SearchTabView(
                 fixtureQuery: "Telegram",
                 fixtureResults: UiFixtureData.searchApps,
@@ -93,6 +93,45 @@ struct RootTabView: View {
                 Text(store.alertMessage ?? "")
             }
         )
+    }
+}
+
+struct TermsConfirmationAlertModifier: ViewModifier {
+    @ObservedObject var store: AppStoreModel
+
+    func body(content: Content) -> some View {
+        content.alert(
+            L10n.tr("terms.alert.title"),
+            isPresented: Binding(
+                get: { store.pendingTermsPrompt != nil },
+                // Keep `set` as a no-op: on iOS 15 SwiftUI writes `false` BEFORE the button
+                // action runs (whereas iOS 16+ runs the button action first). Both native alert
+                // buttons explicitly clear/consume `pendingTermsPrompt` across iOS 15–26.
+                set: { _ in }
+            ),
+            presenting: store.pendingTermsPrompt
+        ) { _ in
+            Button(L10n.tr("common.cancel"), role: .cancel) {
+                store.cancelPendingTermsAcceptance()
+            }
+            Button(L10n.tr("terms.alert.accept_button")) {
+                store.confirmPendingTermsAcceptance()
+            }
+        } message: { prompt in
+            Text(
+                L10n.fmt(
+                    "terms.alert.message",
+                    prompt.accountEmail,
+                    prompt.accountCountryCode
+                )
+            )
+        }
+    }
+}
+
+extension View {
+    func termsConfirmationAlert(store: AppStoreModel) -> some View {
+        modifier(TermsConfirmationAlertModifier(store: store))
     }
 }
 

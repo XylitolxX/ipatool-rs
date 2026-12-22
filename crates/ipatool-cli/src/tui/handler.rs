@@ -24,6 +24,25 @@ pub fn handle_key(app: &mut App_, key: KeyEvent) {
         return;
     }
 
+    if app.input_mode == InputMode::TermsConfirm {
+        let is_submitting = app
+            .terms_confirm
+            .as_ref()
+            .is_some_and(|st| st.is_submitting);
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') if !is_submitting => {
+                app.action_tx.send(Action::ConfirmAcceptTerms).ok();
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q')
+                if !is_submitting =>
+            {
+                app.action_tx.send(Action::CancelAcceptTerms).ok();
+            }
+            _ => {}
+        }
+        return;
+    }
+
     if app.input_mode == InputMode::OtaInstall {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => {
@@ -50,7 +69,10 @@ pub fn handle_key(app: &mut App_, key: KeyEvent) {
         InputMode::LoginAuthCode => handle_login_auth_code(app, key),
         InputMode::EditAccountAlias => handle_edit_account_alias(app, key),
         InputMode::Normal => handle_normal(app, key),
-        InputMode::Popup(_) | InputMode::OtaInstall | InputMode::VersionPicker => unreachable!(),
+        InputMode::Popup(_)
+        | InputMode::TermsConfirm
+        | InputMode::OtaInstall
+        | InputMode::VersionPicker => unreachable!(),
     }
 }
 
@@ -3499,17 +3521,37 @@ mod tests {
                 ),
                 (
                     ActiveTab::Search,
+                    InputMode::TermsConfirm,
+                    false,
+                    "TermsConfirmModal",
+                ),
+                (
+                    ActiveTab::Search,
                     InputMode::VersionPicker,
                     false,
                     "VersionPickerModal",
                 ),
             ] {
+                if mode == InputMode::TermsConfirm {
+                    app.terms_confirm = Some(crate::tui::app::TermsConfirmState {
+                        account_id: ipatool_core::model::AccountId::new("1001").unwrap(),
+                        account_email: "alice@example.com".into(),
+                        account_country: "US".into(),
+                        app_name: "Telegram".into(),
+                        retries: vec![crate::tui::app::PendingTermsRetry::Download {
+                            download_id: 0,
+                        }],
+                        is_submitting: false,
+                        error: None,
+                    });
+                }
                 app.active_tab = tab;
                 app.input_mode = mode;
                 app.showing_login_form = showing_login;
                 term.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
                 assert_buffer_matches_profile(term.backend().buffer(), profile, scene);
             }
+            app.terms_confirm = None;
         }
 
         // Verify standard 80x24 macOS Terminal.app Basic window size:
@@ -3843,5 +3885,312 @@ mod tests {
         // Reset crossterm color gate after test.
         Theme::TRUE_COLOR.sync_crossterm_color_policy();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn terms_confirm_modal_requires_explicit_opt_in_and_restores_previous_mode() {
+        use crate::tui::app::PendingTermsRetry;
+        use ipatool_core::model::{AccountId, App, Platform};
+
+        let (mut app, mut rx) = test_app_with_rx();
+        let account_id = AccountId::new("1001").unwrap();
+        let sample_app = App {
+            id: 686449807,
+            bundle_id: "ph.telegra.Telegraph".into(),
+            name: "Telegram".into(),
+            version: Some("13.0".into()),
+            price: 0.0,
+            extra: std::collections::HashMap::new(),
+        };
+
+        // 1. TermsAcceptanceRequired opens TermsConfirm modal from Normal mode.
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id: account_id.clone(),
+                account_email: "new.user@example.com".into(),
+                account_country: "US".into(),
+                app_name: "Telegram".into(),
+                retry: PendingTermsRetry::Purchase {
+                    app: sample_app.clone(),
+                    platform: Platform::IPhone,
+                },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+        assert!(app.terms_confirm.is_some());
+
+        // Verify the rendered 80x24 frame displays the complete modal without clipping.
+        {
+            use ratatui::Terminal;
+            use ratatui::backend::TestBackend;
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| crate::tui::ui(f, &mut app)).unwrap();
+            let buf = term.backend().buffer();
+            let rendered: String = (0..24)
+                .map(|y| {
+                    (0..80)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(rendered.contains("Accept App Store Terms"), "{rendered}");
+            assert!(rendered.contains("new.user@example.com [US]"), "{rendered}");
+            assert!(!rendered.contains("Enter/y"), "{rendered}");
+            assert!(rendered.contains(" y  Accept"), "{rendered}");
+            assert!(rendered.contains("Esc/n"), "{rendered}");
+        }
+
+        // Pressing Enter must NOT implicitly accept legal terms when a background alert pops up.
+        handle_key(&mut app, key(KeyCode::Enter, KeyEventKind::Press));
+        assert!(rx.try_recv().is_err());
+
+        // 2. Pressing `n` sends CancelAcceptTerms without accepting.
+        handle_key(&mut app, key(KeyCode::Char('n'), KeyEventKind::Press));
+        assert!(matches!(rx.try_recv(), Ok(Action::CancelAcceptTerms)));
+        crate::tui::process_action(&mut app, Action::CancelAcceptTerms).await;
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(app.terms_confirm.is_none());
+
+        // 3. Pressing `y` sends ConfirmAcceptTerms; submitting blocks duplicate keys.
+        app.version_picker = Some(crate::tui::versions::VersionPickerState::new(
+            7,
+            sample_app.clone(),
+            Platform::IPhone,
+            true,
+        ));
+        app.input_mode = InputMode::VersionPicker;
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id: account_id.clone(),
+                account_email: "new.user@example.com".into(),
+                account_country: "US".into(),
+                app_name: "Telegram".into(),
+                retry: PendingTermsRetry::VersionPicker { seq: 7 },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+        handle_key(&mut app, key(KeyCode::Enter, KeyEventKind::Press));
+        assert!(rx.try_recv().is_err());
+        handle_key(&mut app, key(KeyCode::Char('y'), KeyEventKind::Press));
+        assert!(matches!(rx.try_recv(), Ok(Action::ConfirmAcceptTerms)));
+
+        // While submitting, neither `y` nor Esc should dispatch another action.
+        app.terms_confirm.as_mut().unwrap().is_submitting = true;
+        handle_key(&mut app, key(KeyCode::Char('y'), KeyEventKind::Press));
+        handle_key(&mut app, key(KeyCode::Esc, KeyEventKind::Press));
+        assert!(rx.try_recv().is_err());
+
+        // 4. TermsAcceptError keeps modal open with error so user can retry or cancel.
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptError {
+                account_id: account_id.clone(),
+                error: "network timeout".into(),
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+        let st = app.terms_confirm.as_ref().unwrap();
+        assert!(!st.is_submitting);
+        assert_eq!(st.error.as_deref(), Some("network timeout"));
+
+        // 5. TermsAccepted closes modal and restores VersionPicker mode.
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAccepted {
+                account_id,
+                version: 290_571,
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::VersionPicker);
+        assert!(app.terms_confirm.is_none());
+        assert!(
+            app.status_message.contains("290571"),
+            "unexpected status after terms acceptance: {}",
+            app.status_message
+        );
+    }
+
+    #[tokio::test]
+    async fn terms_confirm_purchase_retry_stays_pinned_to_original_account_after_switch() {
+        use crate::tui::app::PendingTermsRetry;
+        use ipatool_core::model::{App, Platform};
+
+        let dir = unique_temp_dir("terms-purchase-isolation");
+        let store = AccountStore::open_in_with_mode(&dir, StoreMode::File).unwrap();
+        let acc_a = sample_account("1001", "a@example.com", "143441-1,29", "tok-a");
+        let acc_b = sample_account("2002", "b@example.jp", "143462-9,29", "tok-b");
+        let id_a = AccountId::from_account(&acc_a).unwrap();
+        let id_b = AccountId::from_account(&acc_b).unwrap();
+        store.upsert_login(&acc_a, None, true).unwrap();
+        store.upsert_login(&acc_b, None, true).unwrap();
+
+        let (mut app, _rx) = test_app_in_dir(&dir);
+        assert_eq!(app.effective_account_id().as_ref(), Some(&id_b));
+
+        let sample_app = App {
+            id: 686449807,
+            bundle_id: "ph.telegra.Telegraph".into(),
+            name: "Telegram".into(),
+            version: Some("13.0".into()),
+            price: 0.0,
+            extra: std::collections::HashMap::new(),
+        };
+
+        // Account A's purchase returned TermsAcceptanceRequired after active account switched to B.
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id: id_a.clone(),
+                account_email: acc_a.email.clone(),
+                account_country: "US".into(),
+                app_name: sample_app.name.clone(),
+                retry: PendingTermsRetry::Purchase {
+                    app: sample_app.clone(),
+                    platform: Platform::IPhone,
+                },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+
+        // Remove account A while B remains active: retry must look up A's session (and fail
+        // cleanly) rather than silently purchasing on active account B.
+        app.account_store.revoke(&id_a).unwrap();
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAccepted {
+                account_id: id_a,
+                version: 290_571,
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(
+            app.status_message
+                .starts_with("Failed to prepare account session:"),
+            "expected retry to target removed original account A instead of active B, got: {}",
+            app.status_message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn terms_confirm_recovers_from_mode_override_merges_downloads_and_respects_filter() {
+        use crate::tui::app::PendingTermsRetry;
+        use ipatool_core::model::{AccountId, App, Platform};
+
+        let (mut app, _rx) = test_app_with_rx();
+        let account_id = AccountId::new("1001").unwrap();
+        let sample_app = App {
+            id: 686449807,
+            bundle_id: "ph.telegra.Telegraph".into(),
+            name: "Telegram".into(),
+            version: Some("13.0".into()),
+            price: 0.0,
+            extra: std::collections::HashMap::new(),
+        };
+
+        // 1. Open TermsConfirm while on the Account tab, then simulate an async LoginError overriding input_mode.
+        app.active_tab = ActiveTab::Account;
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id: account_id.clone(),
+                account_email: "a@example.com".into(),
+                account_country: "US".into(),
+                app_name: "Telegram".into(),
+                retry: PendingTermsRetry::Download { download_id: 1 },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+
+        crate::tui::process_action(&mut app, Action::LoginError("bad password".into())).await;
+        assert_eq!(app.input_mode, InputMode::LoginPassword);
+        // User leaves login prompt back to Normal while stale `terms_confirm` was left behind.
+        app.input_mode = InputMode::Normal;
+
+        // Next TermsAcceptanceRequired must open cleanly instead of getting stuck forever.
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id: account_id.clone(),
+                account_email: "a@example.com".into(),
+                account_country: "US".into(),
+                app_name: "Telegram".into(),
+                retry: PendingTermsRetry::Download { download_id: 2 },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+        assert_eq!(app.terms_confirm.as_ref().unwrap().retries.len(), 1);
+
+        // 2. Second concurrent download for the same account merges into the open modal.
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id: account_id.clone(),
+                account_email: "a@example.com".into(),
+                account_country: "US".into(),
+                app_name: "Signal".into(),
+                retry: PendingTermsRetry::Download { download_id: 3 },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+        assert_eq!(app.terms_confirm.as_ref().unwrap().retries.len(), 2);
+        assert_eq!(app.status_message, "App Store terms confirmation required");
+
+        // Cancel clears modal back to Normal.
+        crate::tui::process_action(&mut app, Action::CancelAcceptTerms).await;
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(app.terms_confirm.is_none());
+
+        // 3. Background terms error must not hijack focus while typing in VersionPicker filter.
+        let mut picker =
+            crate::tui::versions::VersionPickerState::new(9, sample_app, Platform::IPhone, true);
+        picker.is_filtering = true;
+        app.version_picker = Some(picker);
+        app.input_mode = InputMode::VersionPicker;
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id: account_id.clone(),
+                account_email: "a@example.com".into(),
+                account_country: "US".into(),
+                app_name: "Telegram".into(),
+                retry: PendingTermsRetry::Download { download_id: 4 },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::VersionPicker);
+        assert!(app.terms_confirm.is_none());
+
+        // 4. Closing VersionPicker while TermsConfirm is open restores Normal (not stale picker).
+        app.version_picker.as_mut().unwrap().is_filtering = false;
+        crate::tui::process_action(
+            &mut app,
+            Action::TermsAcceptanceRequired {
+                account_id,
+                account_email: "a@example.com".into(),
+                account_country: "US".into(),
+                app_name: "Telegram".into(),
+                retry: PendingTermsRetry::VersionPicker { seq: 9 },
+            },
+        )
+        .await;
+        assert_eq!(app.input_mode, InputMode::TermsConfirm);
+        crate::tui::process_action(&mut app, Action::CloseVersionPicker).await;
+        crate::tui::process_action(&mut app, Action::CancelAcceptTerms).await;
+        assert_eq!(app.input_mode, InputMode::Normal);
     }
 }

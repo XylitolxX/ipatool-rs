@@ -22,6 +22,7 @@ enum UiFixtureScene: String, CaseIterable {
     case diagnosticsPage = "diagnostics_page"
     case caGuideSheet = "ca_guide_sheet"
     case storefrontSheet = "storefront_sheet"
+    case termsConfirmAlert = "terms_confirm_alert"
     case toastBanner = "toast_banner"
     case updateToast = "update_toast"
 }
@@ -553,6 +554,7 @@ enum UiFixtureData {
 }
 
 struct UiFixtureRootView: View {
+    @EnvironmentObject private var store: AppStoreModel
     let scene: UiFixtureScene
 
     var body: some View {
@@ -565,6 +567,13 @@ struct UiFixtureRootView: View {
                     resolvedMetadata: UiFixtureData.sampleResolvedVersionMetadata
                 )
             }
+        case .termsConfirmAlert:
+            RootTabView(fixtureScene: scene)
+                .onAppear {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        store.presentFixtureTermsPromptIfNeeded()
+                    }
+                }
         case .detailPurchased:
             AdaptiveNavigationContainer {
                 AppDetailView(
@@ -601,6 +610,7 @@ private func makePreviewContainer(scene: UiFixtureScene) -> some View {
         .environmentObject(store.downloads)
         .environmentObject(store.updateChecker)
         .environmentObject(ota)
+        .termsConfirmationAlert(store: store)
 }
 
 #Preview("Search Results") {
@@ -625,5 +635,9 @@ private func makePreviewContainer(scene: UiFixtureScene) -> some View {
 
 #Preview("CA Trust Guide") {
     makePreviewContainer(scene: .caGuideSheet)
+}
+
+#Preview("Terms Confirmation Alert") {
+    makePreviewContainer(scene: .termsConfirmAlert)
 }
 #endif

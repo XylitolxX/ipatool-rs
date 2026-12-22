@@ -39,6 +39,7 @@
 "error.invalid_credentials" = "Invalid Apple ID or verification code: %@";
 "error.not_authenticated" = "Sign in to an Apple ID in Account first.";
 "error.license_required" = "License not owned: %@";
+"error.terms_acceptance_required" = "App Store terms acceptance required.";
 "error.cancelled" = "Cancelled.";
 "error.network" = "Network error: %@";
 "error.store" = "App Store error: %@";
@@ -303,3 +304,12 @@
 "about.link.telegram" = "Telegram";
 "about.link.issues" = "Report an Issue";
 "about.link.releases" = "Releases";
+
+/* App Store Terms Confirmation */
+"terms.alert.title" = "Accept App Store Terms";
+"terms.alert.message" = "Confirm to accept the current App Store terms for %@ (%@) and continue.";
+"terms.alert.accept_button" = "Accept";
+"terms.alert.accepting" = "Accepting terms…";
+"terms.toast.accepted" = "Accepted App Store terms";
+"terms.error.still_required" = "App Store terms still need to be accepted. Try in the App Store app.";
+"terms.error.accept_failed" = "Could not accept App Store terms: %@";

@@ -17,6 +17,12 @@ pub enum FfiError {
     #[error("App license not owned yet: {message}")]
     LicenseRequired { message: String },
 
+    /// Apple requires accepting the current App Store terms for this account
+    /// (new account or updated terms). UI must present an explicit opt-in
+    /// confirmation prompt and only call `accept_terms_for_account` after user approval.
+    #[error("App Store terms acceptance required")]
+    TermsAcceptanceRequired,
+
     #[error("Operation cancelled")]
     Cancelled,
 
@@ -43,6 +49,7 @@ impl From<StoreError> for FfiError {
             StoreError::LicenseNotFound => Self::LicenseRequired {
                 message: err.to_string(),
             },
+            StoreError::TermsAcceptanceRequired => Self::TermsAcceptanceRequired,
             StoreError::PasswordTokenExpired | StoreError::SignInRequired => Self::NotAuthenticated,
             other => Self::Store {
                 message: other.to_string(),

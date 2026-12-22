@@ -1420,6 +1420,15 @@ public func FfiConverterTypeFfiOtaServerHandle_lift(_ handle: UInt64) throws -> 
 public protocol IpatoolCoreProtocol: AnyObject, Sendable {
     
     /**
+     * Explicitly accepts the current App Store terms for `account_id`, retrying once after
+     * `refresh_session` if the token is expired and persisting updated cookies on success.
+     *
+     * This is a legal agreement with Apple; callers must only invoke it after the account holder
+     * explicitly confirms opt-in acceptance for that specific account.
+     */
+    func acceptTermsForAccount(accountId: String) async throws  -> UInt64
+    
+    /**
      * Returns total disk bytes occupied by what `clear_cache` purges: cached assets
      * (`cache_dir`) and `.partial` files of downloads that are not running.
      */
@@ -1649,6 +1658,29 @@ public convenience init(dataDirOverride: String?, cacheDirOverride: String?)thro
 
     
 
+    
+    /**
+     * Explicitly accepts the current App Store terms for `account_id`, retrying once after
+     * `refresh_session` if the token is expired and persisting updated cookies on success.
+     *
+     * This is a legal agreement with Apple; callers must only invoke it after the account holder
+     * explicitly confirms opt-in acceptance for that specific account.
+     */
+open func acceptTermsForAccount(accountId: String)async throws  -> UInt64  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_ipatool_ffi_fn_method_ipatoolcore_accept_terms_for_account(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(accountId)
+                )
+            },
+            pollFunc: ffi_ipatool_ffi_rust_future_poll_u64,
+            completeFunc: ffi_ipatool_ffi_rust_future_complete_u64,
+            freeFunc: ffi_ipatool_ffi_rust_future_free_u64,
+            liftFunc: FfiConverterUInt64.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
     
     /**
      * Returns total disk bytes occupied by what `clear_cache` purges: cached assets
@@ -3042,6 +3074,12 @@ enum FfiError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     case NotAuthenticated
     case LicenseRequired(message: String
     )
+    /**
+     * Apple requires accepting the current App Store terms for this account
+     * (new account or updated terms). UI must present an explicit opt-in
+     * confirmation prompt and only call `accept_terms_for_account` after user approval.
+     */
+    case TermsAcceptanceRequired
     case Cancelled
     case Network(message: String
     )
@@ -3088,17 +3126,18 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
         case 4: return .LicenseRequired(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 5: return .Cancelled
-        case 6: return .Network(
+        case 5: return .TermsAcceptanceRequired
+        case 6: return .Cancelled
+        case 7: return .Network(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 7: return .Store(
+        case 8: return .Store(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 8: return .Io(
+        case 9: return .Io(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 9: return .Internal(
+        case 10: return .Internal(
             message: try FfiConverterString.read(from: &buf)
             )
 
@@ -3131,27 +3170,31 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
             FfiConverterString.write(message, into: &buf)
             
         
-        case .Cancelled:
+        case .TermsAcceptanceRequired:
             writeInt(&buf, Int32(5))
         
         
-        case let .Network(message):
+        case .Cancelled:
             writeInt(&buf, Int32(6))
-            FfiConverterString.write(message, into: &buf)
-            
         
-        case let .Store(message):
+        
+        case let .Network(message):
             writeInt(&buf, Int32(7))
             FfiConverterString.write(message, into: &buf)
             
         
-        case let .Io(message):
+        case let .Store(message):
             writeInt(&buf, Int32(8))
             FfiConverterString.write(message, into: &buf)
             
         
-        case let .Internal(message):
+        case let .Io(message):
             writeInt(&buf, Int32(9))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Internal(message):
+            writeInt(&buf, Int32(10))
             FfiConverterString.write(message, into: &buf)
             
         }
@@ -4015,6 +4058,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_func_redact_diagnostic_text() != 10458) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_accept_terms_for_account() != 17759) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_cache_size_bytes() != 49093) {

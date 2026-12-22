@@ -631,6 +631,37 @@ impl IpatoolCore {
         .await
     }
 
+    /// Explicitly accepts the current App Store terms for `account_id`, retrying once after
+    /// `refresh_session` if the token is expired and persisting updated cookies on success.
+    ///
+    /// This is a legal agreement with Apple; callers must only invoke it after the account holder
+    /// explicitly confirms opt-in acceptance for that specific account.
+    pub async fn accept_terms_for_account(
+        self: Arc<Self>,
+        account_id: String,
+    ) -> Result<u64, FfiError> {
+        run_on_tokio(async move {
+            let trimmed = account_id.trim();
+            if trimmed.is_empty() {
+                return Err(FfiError::NotAuthenticated);
+            }
+            let (session, mut account) = self.require_session_for(Some(trimmed))?;
+            let core = self.as_ref();
+            let sess = session.as_ref();
+            let version = core
+                .accept_terms_with(
+                    sess,
+                    &mut account,
+                    |c, acc| async move { api::purchase::accept_terms(&c, &acc).await },
+                    |acc| async move { core.refresh_session(sess, &acc).await },
+                )
+                .await?;
+            let _ = session.client.save_cookies(&session.cookie_path);
+            Ok(version)
+        })
+        .await
+    }
+
     /// Lists all applications owned by the signed-in Apple Account across mobile and Mac
     /// storefronts (including delisted applications no longer searchable on the App Store),
     /// ordered newest purchase first.
@@ -1582,6 +1613,31 @@ impl IpatoolCore {
         }
     }
 
+    async fn accept_terms_with<F, FFut, R, RFut>(
+        &self,
+        session: &AccountSession,
+        account: &mut Account,
+        mut accept: F,
+        mut renew: R,
+    ) -> Result<u64, FfiError>
+    where
+        F: FnMut(Arc<AppleClient>, Account) -> FFut,
+        FFut: std::future::Future<Output = Result<u64, ClientError>>,
+        R: FnMut(Account) -> RFut,
+        RFut: std::future::Future<Output = Result<Account, FfiError>>,
+    {
+        match accept(Arc::clone(&session.client), account.clone()).await {
+            Ok(version) => Ok(version),
+            Err(e) if e.is_token_expired() => {
+                *account = renew(account.clone()).await?;
+                accept(Arc::clone(&session.client), account.clone())
+                    .await
+                    .map_err(FfiError::from)
+            }
+            Err(e) => Err(FfiError::from(e)),
+        }
+    }
+
     async fn refresh_download_url(
         &self,
         session: &Arc<AccountSession>,
@@ -1662,6 +1718,9 @@ fn map_ffi_reauth_error(err: FfiError) -> ClientError {
         FfiError::InvalidCredentials { .. } => ClientError::Store(StoreError::InvalidCredentials),
         FfiError::AuthCodeRequired => ClientError::Store(StoreError::AuthCodeRequired),
         FfiError::LicenseRequired { .. } => ClientError::Store(StoreError::LicenseNotFound),
+        FfiError::TermsAcceptanceRequired => {
+            ClientError::Store(StoreError::TermsAcceptanceRequired)
+        }
         FfiError::Network { message } => ClientError::UnexpectedResponse(message),
         FfiError::Store { ref message } if message == &StoreError::AccountDisabled.to_string() => {
             ClientError::Store(StoreError::AccountDisabled)
@@ -2918,12 +2977,15 @@ mod tests {
             })
             .is_unrecoverable_auth()
         );
-        assert!(
-            map_ffi_reauth_error(FfiError::Store {
-                message: StoreError::TermsAcceptanceRequired.to_string()
-            })
-            .is_unrecoverable_auth()
-        );
+        assert!(map_ffi_reauth_error(FfiError::TermsAcceptanceRequired).is_unrecoverable_auth());
+        assert!(matches!(
+            FfiError::from(StoreError::TermsAcceptanceRequired),
+            FfiError::TermsAcceptanceRequired
+        ));
+        assert!(matches!(
+            FfiError::from(ClientError::Store(StoreError::TermsAcceptanceRequired)),
+            FfiError::TermsAcceptanceRequired
+        ));
         let transient_net = map_ffi_reauth_error(FfiError::Network {
             message: "connection reset".into(),
         });
@@ -2932,6 +2994,149 @@ mod tests {
             message: StoreError::TemporarilyUnavailable.to_string(),
         });
         assert!(!transient_store.is_unrecoverable_auth() && !transient_store.is_token_expired());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn accept_terms_recovers_with_single_reauth_and_rejects_unauthenticated() {
+        let root = temp_test_root("accept-terms-reauth");
+        let core = core_in(&root);
+
+        // 1. Unauthenticated / unknown / blank account_id calls fail cleanly with `NotAuthenticated`.
+        assert!(matches!(
+            Arc::clone(&core)
+                .accept_terms_for_account("missing-account".into())
+                .await,
+            Err(FfiError::NotAuthenticated)
+        ));
+
+        let id = seed_multi_account(
+            &core,
+            "1001",
+            "user@example.com",
+            "User",
+            "143441-1,29",
+            None,
+            true,
+        );
+        // Blank account_id must never silently fall back to the active account.
+        assert!(matches!(
+            Arc::clone(&core)
+                .accept_terms_for_account("   ".into())
+                .await,
+            Err(FfiError::NotAuthenticated)
+        ));
+        let (session, mut account) = core.ensure_session(&id).unwrap();
+
+        // 2. Succeeds directly without re-auth when token is valid.
+        let renew_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rc = Arc::clone(&renew_count);
+        let version = core
+            .accept_terms_with(
+                &session,
+                &mut account,
+                |_c, _acc| async { Ok(290_571) },
+                move |acc| {
+                    let rc = Arc::clone(&rc);
+                    async move {
+                        rc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(acc)
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(version, 290_571);
+        assert_eq!(renew_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 3. Single re-auth retry on expired token succeeds and updates `account`.
+        let accept_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ac = Arc::clone(&accept_calls);
+        let rc = Arc::clone(&renew_count);
+        let version = core
+            .accept_terms_with(
+                &session,
+                &mut account,
+                move |_c, acc| {
+                    let ac = Arc::clone(&ac);
+                    async move {
+                        let n = ac.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if n == 0 {
+                            Err(ClientError::Store(StoreError::PasswordTokenExpired))
+                        } else {
+                            assert_eq!(acc.password_token, "fresh-token");
+                            Ok(290_572)
+                        }
+                    }
+                },
+                move |mut acc| {
+                    let rc = Arc::clone(&rc);
+                    async move {
+                        rc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        acc.password_token = "fresh-token".into();
+                        Ok(acc)
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(version, 290_572);
+        assert_eq!(accept_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(renew_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(account.password_token, "fresh-token");
+
+        // 4. Persistent token expiry stops after a single re-auth (never loops).
+        let second_renew_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rc2 = Arc::clone(&second_renew_count);
+        let err = core
+            .accept_terms_with(
+                &session,
+                &mut account,
+                |_c, _acc| async { Err(ClientError::Store(StoreError::PasswordTokenExpired)) },
+                move |acc| {
+                    let rc2 = Arc::clone(&rc2);
+                    async move {
+                        rc2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(acc)
+                    }
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::NotAuthenticated));
+        assert_eq!(
+            second_renew_count.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // 5. Non-expired refusal (e.g. HTTP 403) does not trigger re-auth.
+        let third_renew_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rc3 = Arc::clone(&third_renew_count);
+        let err = core
+            .accept_terms_with(
+                &session,
+                &mut account,
+                |_c, _acc| async {
+                    Err(ClientError::UnexpectedResponse(
+                        "terms request returned HTTP 403 Forbidden".into(),
+                    ))
+                },
+                move |acc| {
+                    let rc3 = Arc::clone(&rc3);
+                    async move {
+                        rc3.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(acc)
+                    }
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::Internal { .. }));
+        assert_eq!(
+            third_renew_count.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

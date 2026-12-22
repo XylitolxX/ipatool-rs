@@ -101,7 +101,7 @@ enum Commands {
         purchase: bool,
         /// Accept the current App Store terms if the account requires it
         /// (opts in to Apple's terms on your behalf)
-        #[arg(long, requires = "purchase")]
+        #[arg(long)]
         accept_terms: bool,
         #[arg(short = 'p', long, default_value = "iphone")]
         platform: Platform,
@@ -177,6 +177,10 @@ enum VersionAction {
         app_id: Option<i64>,
         #[arg(short = 'b', long)]
         bundle_identifier: Option<String>,
+        /// Accept the current App Store terms if the account requires it
+        /// (opts in to Apple's terms on your behalf)
+        #[arg(long)]
+        accept_terms: bool,
         #[arg(short = 'p', long, default_value = "iphone")]
         platform: Platform,
     },
@@ -187,6 +191,10 @@ enum VersionAction {
         bundle_identifier: Option<String>,
         #[arg(long)]
         version_id: String,
+        /// Accept the current App Store terms if the account requires it
+        /// (opts in to Apple's terms on your behalf)
+        #[arg(long)]
+        accept_terms: bool,
         #[arg(short = 'p', long, default_value = "iphone")]
         platform: Platform,
     },
@@ -404,6 +412,7 @@ async fn main() -> Result<()> {
                 platform,
                 &account,
                 accept_terms,
+                cli.non_interactive,
                 account_from_cli,
                 cli.format,
             )
@@ -458,6 +467,7 @@ async fn main() -> Result<()> {
                 output,
                 purchase,
                 accept_terms,
+                cli.non_interactive,
                 platform,
                 &account,
                 account_from_cli,
@@ -473,6 +483,7 @@ async fn main() -> Result<()> {
                 VersionAction::List {
                     app_id,
                     bundle_identifier,
+                    accept_terms,
                     platform,
                 } => {
                     commands::version::list(
@@ -483,6 +494,8 @@ async fn main() -> Result<()> {
                         bundle_identifier.as_deref(),
                         platform,
                         &account,
+                        accept_terms,
+                        cli.non_interactive,
                         account_from_cli,
                         cli.format,
                     )
@@ -492,6 +505,7 @@ async fn main() -> Result<()> {
                     app_id,
                     bundle_identifier,
                     version_id,
+                    accept_terms,
                     platform,
                 } => {
                     commands::version::meta(
@@ -503,6 +517,8 @@ async fn main() -> Result<()> {
                         &version_id,
                         platform,
                         &account,
+                        accept_terms,
+                        cli.non_interactive,
                         account_from_cli,
                         cli.format,
                     )
@@ -701,18 +717,21 @@ mod tests {
     }
 
     #[test]
-    fn download_accept_terms_requires_purchase() {
-        let err = match Cli::try_parse_from([
-            "ipatool",
-            "download",
-            "-b",
-            "com.demo",
-            "--accept-terms",
-        ]) {
-            Ok(_) => panic!("--accept-terms without --purchase must be rejected"),
-            Err(err) => err,
-        };
-        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    fn download_and_version_accept_terms_parse_independently() {
+        let dl_only =
+            Cli::try_parse_from(["ipatool", "download", "-b", "com.demo", "--accept-terms"])
+                .expect("download --accept-terms must work without --purchase for owned apps");
+        match dl_only.command {
+            Some(Commands::Download {
+                purchase,
+                accept_terms,
+                ..
+            }) => {
+                assert!(!purchase);
+                assert!(accept_terms);
+            }
+            _ => panic!("expected Download"),
+        }
 
         let parsed = Cli::try_parse_from([
             "ipatool",
@@ -734,6 +753,46 @@ mod tests {
             }
             _ => panic!("expected Download"),
         }
+
+        let ver_list = Cli::try_parse_from([
+            "ipatool",
+            "version",
+            "list",
+            "-b",
+            "com.demo",
+            "--accept-terms",
+        ])
+        .expect("parse version list --accept-terms");
+        assert!(matches!(
+            ver_list.command,
+            Some(Commands::Version {
+                action: VersionAction::List {
+                    accept_terms: true,
+                    ..
+                }
+            })
+        ));
+
+        let ver_meta = Cli::try_parse_from([
+            "ipatool",
+            "version",
+            "meta",
+            "-b",
+            "com.demo",
+            "--version-id",
+            "812345678",
+            "--accept-terms",
+        ])
+        .expect("parse version meta --accept-terms");
+        assert!(matches!(
+            ver_meta.command,
+            Some(Commands::Version {
+                action: VersionAction::Meta {
+                    accept_terms: true,
+                    ..
+                }
+            })
+        ));
     }
 
     #[test]

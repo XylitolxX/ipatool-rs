@@ -374,6 +374,8 @@ enum Formatters {
                 return L10n.tr("error.not_authenticated")
             case let .LicenseRequired(message):
                 return L10n.fmt("error.license_required", message)
+            case .TermsAcceptanceRequired:
+                return L10n.tr("error.terms_acceptance_required")
             case .Cancelled:
                 return L10n.tr("error.cancelled")
             case let .Network(message):

@@ -674,9 +674,14 @@ async fn process_action(app: &mut App_, action: Action) {
             app.version_picker_seq = app.version_picker_seq.wrapping_add(1);
             let seq = app.version_picker_seq;
             let auto_purchase = !from_library && selected.price <= 0.0;
-            let Some(handle) =
-                spawn_version_list_worker(app, seq, selected.clone(), platform, auto_purchase)
-            else {
+            let Some(handle) = spawn_version_list_worker(
+                app,
+                seq,
+                selected.clone(),
+                platform,
+                auto_purchase,
+                true,
+            ) else {
                 return;
             };
             app.status_message = format!(
@@ -695,33 +700,12 @@ async fn process_action(app: &mut App_, action: Action) {
                 app.status_message = "Login required to list versions".to_string();
                 return;
             }
-            let Some((target_app, platform, auto_purchase)) = app
-                .version_picker
-                .as_ref()
-                .map(|p| (p.app.clone(), p.platform, p.auto_purchase))
-            else {
-                return;
-            };
-            app.version_picker_seq = app.version_picker_seq.wrapping_add(1);
-            let seq = app.version_picker_seq;
-            let Some(handle) =
-                spawn_version_list_worker(app, seq, target_app.clone(), platform, auto_purchase)
-            else {
-                return;
-            };
-            if let Some(ref mut picker) = app.version_picker {
-                picker.abort_tasks();
-                picker.seq = seq;
-                picker.is_loading = true;
-                picker.loading_note = None;
-                picker.error = None;
-                picker.list_task = Some(handle);
+            if let Some((app_name, platform)) = reload_version_picker(app, true, None) {
+                app.status_message = format!(
+                    "Reloading {} version history for {app_name}...",
+                    platform.display_name(),
+                );
             }
-            app.status_message = format!(
-                "Reloading {} version history for {}...",
-                platform.display_name(),
-                target_app.name
-            );
         }
         Action::CloseVersionPicker => {
             close_version_picker(app);
@@ -792,9 +776,15 @@ async fn process_action(app: &mut App_, action: Action) {
                 return;
             };
 
-            let Some(handle) =
-                spawn_version_meta_worker(app, seq, app_id, platform, ext_id.clone())
-            else {
+            let Some(handle) = spawn_version_meta_worker(
+                app,
+                seq,
+                app_id,
+                app_name.clone(),
+                platform,
+                ext_id.clone(),
+                true,
+            ) else {
                 return;
             };
             if let Some(ref mut picker) = app.version_picker {
@@ -1361,101 +1351,11 @@ async fn process_action(app: &mut App_, action: Action) {
             app: target_app,
             platform,
         } => {
-            let Some(mut account) = app.account.clone() else {
-                app.status_message = "Login required to purchase".to_string();
-                return;
-            };
             let Some(account_id) = app.effective_account_id() else {
                 app.status_message = "Login required to purchase".to_string();
                 return;
             };
-            let client = match app.session_client_for(&account_id, &account) {
-                Ok(c) => c,
-                Err(e) => {
-                    app.status_message = format!("Failed to prepare account session: {e}");
-                    return;
-                }
-            };
-            let cookie_path = app.account_store.cookie_path_for(&account_id);
-            app.status_message = format!(
-                "Purchasing {} ({})...",
-                target_app.name,
-                platform.display_name()
-            );
-
-            let store = Arc::clone(&app.account_store);
-            let tx = app.action_tx.clone();
-            let app_id = target_app.id;
-
-            tokio::spawn(async move {
-                let result = {
-                    let c = client.lock().await;
-                    let res = ipatool_core::api::purchase::purchase_with_platform(
-                        &c, app_id, &account, platform,
-                    )
-                    .await;
-                    if res.is_ok() {
-                        c.save_cookies(&cookie_path).ok();
-                    }
-                    res
-                };
-                match result {
-                    Ok(()) => {
-                        tx.send(Action::LicenseAcquired {
-                            account_id,
-                            app: target_app,
-                            platform,
-                            announce_purchase: true,
-                        })
-                        .ok();
-                    }
-                    Err(e) if e.is_token_expired() => {
-                        if let Err(err) = tui_reauth_and_update(
-                            &client,
-                            &store,
-                            &account_id,
-                            &cookie_path,
-                            &mut account,
-                            &tx,
-                        )
-                        .await
-                        {
-                            tx.send(Action::PurchaseError(err)).ok();
-                            return;
-                        }
-                        let retry = {
-                            let c = client.lock().await;
-                            let res = ipatool_core::api::purchase::purchase_with_platform(
-                                &c, app_id, &account, platform,
-                            )
-                            .await;
-                            if res.is_ok() {
-                                c.save_cookies(&cookie_path).ok();
-                            }
-                            res
-                        };
-                        match retry {
-                            Ok(()) => {
-                                tx.send(Action::LicenseAcquired {
-                                    account_id,
-                                    app: target_app,
-                                    platform,
-                                    announce_purchase: true,
-                                })
-                                .ok();
-                            }
-                            Err(e) => {
-                                tx.send(Action::PurchaseError(purchase_error_text(&e, platform)))
-                                    .ok();
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tx.send(Action::PurchaseError(purchase_error_text(&e, platform)))
-                            .ok();
-                    }
-                }
-            });
+            spawn_purchase_worker(app, account_id, target_app, platform, true);
         }
         Action::LicenseAcquired {
             account_id,
@@ -1474,6 +1374,261 @@ async fn process_action(app: &mut App_, action: Action) {
         Action::PurchaseError(err) => {
             app.status_message = format!("Purchase failed: {err}");
         }
+        Action::TermsAcceptanceRequired {
+            account_id,
+            account_email,
+            account_country,
+            app_name,
+            retry,
+        } => {
+            match &retry {
+                app::PendingTermsRetry::Download { download_id } => {
+                    if let Some(dl) = app.download_by_id_mut(*download_id) {
+                        dl.retry_status = None;
+                        dl.decrypt_progress = 0;
+                        dl.decrypt_total = 0;
+                        dl.stage = DownloadStage::Failed;
+                        dl.error = Some(
+                            "App Store terms acceptance required — press r to retry".to_string(),
+                        );
+                    }
+                    app.save_downloads();
+                }
+                app::PendingTermsRetry::VersionPicker { seq } => {
+                    let Some(ref mut picker) = app.version_picker else {
+                        return;
+                    };
+                    if picker.seq != *seq {
+                        return;
+                    }
+                    picker.list_task = None;
+                    picker.is_loading = false;
+                    picker.loading_note = None;
+                    picker.error =
+                        Some("App Store terms acceptance required — press r to retry".to_string());
+                }
+                app::PendingTermsRetry::VersionMeta {
+                    seq,
+                    external_version_id,
+                } => {
+                    let Some(ref mut picker) = app.version_picker else {
+                        return;
+                    };
+                    if picker.seq != *seq {
+                        return;
+                    }
+                    picker.meta_tasks.remove(external_version_id);
+                    picker
+                        .resolve_errors
+                        .insert(external_version_id.clone(), "terms required".to_string());
+                }
+                app::PendingTermsRetry::Purchase { .. } => {}
+            }
+
+            let is_filtering_versions = app.version_picker.as_ref().is_some_and(|p| p.is_filtering);
+            match app.input_mode {
+                InputMode::TermsConfirm
+                    if app
+                        .terms_confirm
+                        .as_ref()
+                        .is_some_and(|st| st.account_id == account_id) =>
+                {
+                    if let Some(ref mut st) = app.terms_confirm {
+                        st.retries.push(retry);
+                    }
+                }
+                InputMode::Normal | InputMode::VersionPicker if !is_filtering_versions => {
+                    app.terms_confirm = Some(app::TermsConfirmState {
+                        account_id,
+                        account_email,
+                        account_country,
+                        app_name,
+                        retries: vec![retry],
+                        is_submitting: false,
+                        error: None,
+                    });
+                    app.input_mode = InputMode::TermsConfirm;
+                    app.status_message = "App Store terms confirmation required".to_string();
+                }
+                _ => {
+                    app.status_message =
+                        "App Store terms acceptance required — close current view and retry"
+                            .to_string();
+                }
+            }
+        }
+        Action::ConfirmAcceptTerms => {
+            let Some(account_id) = app
+                .terms_confirm
+                .as_ref()
+                .filter(|st| !st.is_submitting)
+                .map(|st| st.account_id.clone())
+            else {
+                return;
+            };
+
+            let (mut account, cookie_path, client) = match app.session_for(&account_id) {
+                Ok(session) => (session.account, session.cookie_path, session.client),
+                Err(reason) => {
+                    if let Some(ref mut st) = app.terms_confirm {
+                        st.error = Some(reason.clone());
+                    }
+                    app.status_message = format!("Cannot accept terms: {reason}");
+                    return;
+                }
+            };
+
+            if let Some(ref mut st) = app.terms_confirm {
+                st.is_submitting = true;
+                st.error = None;
+            }
+            app.status_message = "Accepting current App Store terms...".to_string();
+
+            let store = Arc::clone(&app.account_store);
+            let tx = app.action_tx.clone();
+            tokio::spawn(async move {
+                let result: Result<u64, String> = async {
+                    let first = {
+                        let c = client.lock().await;
+                        let res = ipatool_core::api::purchase::accept_terms(&c, &account).await;
+                        if res.is_ok() {
+                            c.save_cookies(&cookie_path).ok();
+                        }
+                        res
+                    };
+                    match first {
+                        Ok(version) => Ok(version),
+                        Err(e) if e.is_token_expired() => {
+                            tui_reauth_and_update(
+                                &client,
+                                &store,
+                                &account_id,
+                                &cookie_path,
+                                &mut account,
+                                &tx,
+                            )
+                            .await?;
+                            let c = client.lock().await;
+                            let res = ipatool_core::api::purchase::accept_terms(&c, &account).await;
+                            if res.is_ok() {
+                                c.save_cookies(&cookie_path).ok();
+                            }
+                            res.map_err(|err| err.to_string())
+                        }
+                        Err(err) => Err(err.to_string()),
+                    }
+                }
+                .await;
+
+                match result {
+                    Ok(version) => {
+                        tx.send(Action::TermsAccepted {
+                            account_id,
+                            version,
+                        })
+                        .ok();
+                    }
+                    Err(error) => {
+                        tx.send(Action::TermsAcceptError { account_id, error }).ok();
+                    }
+                }
+            });
+        }
+        Action::CancelAcceptTerms => {
+            if app.terms_confirm.take().is_some() {
+                if app.input_mode == InputMode::TermsConfirm {
+                    app.input_mode = restore_mode_after_terms(app);
+                }
+                app.status_message = "App Store terms acceptance cancelled".to_string();
+            }
+        }
+        Action::TermsAccepted {
+            account_id,
+            version,
+        } => {
+            let Some(st) = app.terms_confirm.take() else {
+                return;
+            };
+            if st.account_id != account_id {
+                app.terms_confirm = Some(st);
+                return;
+            }
+            if app.input_mode == InputMode::TermsConfirm {
+                app.input_mode = restore_mode_after_terms(app);
+            }
+            app.status_message = format!("Accepted App Store terms (version {version})");
+
+            let mut reloaded_picker = false;
+            for retry in st.retries {
+                match retry {
+                    app::PendingTermsRetry::Purchase {
+                        app: target_app,
+                        platform,
+                    } => {
+                        spawn_purchase_worker(
+                            app,
+                            st.account_id.clone(),
+                            target_app,
+                            platform,
+                            false,
+                        );
+                    }
+                    app::PendingTermsRetry::VersionPicker { seq } => {
+                        if !reloaded_picker
+                            && app.effective_account_id().as_ref() == Some(&st.account_id)
+                            && app.version_picker.as_ref().is_some_and(|p| p.seq == seq)
+                        {
+                            reloaded_picker = true;
+                            reload_version_picker(
+                                app,
+                                false,
+                                Some(
+                                    "Accepted App Store terms — reloading versions...".to_string(),
+                                ),
+                            );
+                        }
+                    }
+                    app::PendingTermsRetry::VersionMeta {
+                        seq,
+                        external_version_id,
+                    } => {
+                        if !reloaded_picker
+                            && app.effective_account_id().as_ref() == Some(&st.account_id)
+                            && let Some((app_id, app_name, platform)) = app
+                                .version_picker
+                                .as_ref()
+                                .filter(|p| p.seq == seq)
+                                .map(|p| (p.app.id, p.app.name.clone(), p.platform))
+                            && let Some(handle) = spawn_version_meta_worker(
+                                app,
+                                seq,
+                                app_id,
+                                app_name,
+                                platform,
+                                external_version_id.clone(),
+                                false,
+                            )
+                            && let Some(ref mut picker) = app.version_picker
+                        {
+                            picker.resolve_errors.remove(&external_version_id);
+                            picker.meta_tasks.insert(external_version_id, handle);
+                        }
+                    }
+                    app::PendingTermsRetry::Download { download_id } => {
+                        resume_download_with_terms_prompt(app, download_id, false);
+                    }
+                }
+            }
+        }
+        Action::TermsAcceptError { account_id, error } => {
+            if let Some(ref mut st) = app.terms_confirm
+                && st.account_id == account_id
+            {
+                st.is_submitting = false;
+                st.error = Some(error.clone());
+                app.status_message = format!("Failed to accept App Store terms: {error}");
+            }
+        }
         Action::ShowPopup(msg) => {
             app.input_mode = InputMode::Popup(msg);
         }
@@ -1483,6 +1638,63 @@ async fn process_action(app: &mut App_, action: Action) {
         Action::StatusMessage(msg) => {
             app.status_message = msg;
         }
+    }
+}
+
+fn restore_mode_after_terms(app: &App_) -> InputMode {
+    if app.version_picker.is_some() {
+        InputMode::VersionPicker
+    } else {
+        InputMode::Normal
+    }
+}
+
+fn reload_version_picker(
+    app: &mut App_,
+    allow_terms_prompt: bool,
+    loading_note: Option<String>,
+) -> Option<(String, Platform)> {
+    let (target_app, platform, auto_purchase) = app
+        .version_picker
+        .as_ref()
+        .map(|p| (p.app.clone(), p.platform, p.auto_purchase))?;
+    app.version_picker_seq = app.version_picker_seq.wrapping_add(1);
+    let seq = app.version_picker_seq;
+    let handle = spawn_version_list_worker(
+        app,
+        seq,
+        target_app.clone(),
+        platform,
+        auto_purchase,
+        allow_terms_prompt,
+    )?;
+    if let Some(ref mut picker) = app.version_picker {
+        picker.abort_tasks();
+        picker.seq = seq;
+        picker.is_loading = true;
+        picker.loading_note = loading_note;
+        picker.error = None;
+        picker.list_task = Some(handle);
+    }
+    Some((target_app.name, platform))
+}
+
+fn terms_required_action(
+    account_id: AccountId,
+    account: &ipatool_core::model::Account,
+    app_name: String,
+    retry: app::PendingTermsRetry,
+) -> Action {
+    let account_country =
+        ipatool_core::model::storefront::country_code_from_store_front(&account.store_front)
+            .unwrap_or("??")
+            .to_string();
+    Action::TermsAcceptanceRequired {
+        account_id,
+        account_email: account.email.clone(),
+        account_country,
+        app_name,
+        retry,
     }
 }
 
@@ -1667,6 +1879,13 @@ fn ui(f: &mut ratatui::Frame, app: &mut App_) {
 
     if let InputMode::Popup(ref msg) = app.input_mode {
         render_popup(f, msg, &t);
+    } else if app.input_mode == InputMode::TermsConfirm
+        && let Some(ref state) = app.terms_confirm
+    {
+        if let Some(ref mut picker) = app.version_picker {
+            versions::render_version_picker_modal(f, picker, &t);
+        }
+        render_terms_confirm_modal(f, state, &t);
     } else if app.input_mode == InputMode::OtaInstall
         && let Some((_, ref state)) = app.ota_session
     {
@@ -1774,6 +1993,17 @@ fn render_status_bar(f: &mut ratatui::Frame, app: &App_, area: Rect) {
         InputMode::LoginAuthCode => &[("Enter", "submit"), ("Up/Down", "field"), ("Esc", "cancel")],
         InputMode::EditAccountAlias => &[("Enter", "save"), ("Esc", "cancel")],
         InputMode::Popup(_) => &[("Esc", "close")],
+        InputMode::TermsConfirm => {
+            if app
+                .terms_confirm
+                .as_ref()
+                .is_some_and(|st| st.is_submitting)
+            {
+                &[("Ctrl+C", "quit")]
+            } else {
+                &[("y", "accept"), ("Esc/n", "cancel")]
+            }
+        }
         InputMode::OtaInstall => {
             if app
                 .ota_session
@@ -1978,6 +2208,104 @@ fn render_popup(f: &mut ratatui::Frame, msg: &str, theme: &theme::Theme) {
     f.render_widget(popup, popup_area);
 }
 
+fn render_terms_confirm_modal(
+    f: &mut ratatui::Frame,
+    state: &app::TermsConfirmState,
+    theme: &theme::Theme,
+) {
+    let area = f.area();
+    if area.width < 12 || area.height < 6 {
+        return;
+    }
+
+    let modal_width = (area.width * 68 / 100)
+        .clamp(42, 62)
+        .min(area.width.saturating_sub(4));
+    let inner_width = modal_width.saturating_sub(6).max(1) as usize;
+
+    let mut body_lines = vec![
+        Line::from(vec![
+            Span::styled("Account: ", theme.label),
+            Span::styled(
+                format!("{} [{}]", state.account_email, state.account_country),
+                theme.title,
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("App:     ", theme.label),
+            Span::styled(state.app_name.clone(), theme.surface),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Accept the current App Store terms for this account and continue?",
+            theme.surface,
+        )),
+    ];
+
+    if state.is_submitting {
+        body_lines.push(Line::from(""));
+        body_lines.push(Line::from(Span::styled("Accepting terms...", theme.title)));
+    } else if let Some(ref err) = state.error {
+        body_lines.push(Line::from(""));
+        body_lines.push(Line::from(Span::styled(
+            format!("Error: {err}"),
+            theme.error,
+        )));
+    }
+
+    let body_rows: u16 = body_lines
+        .iter()
+        .map(|line| {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            wrapped_text_rows(&text, inner_width)
+        })
+        .sum();
+
+    // Borders (2) + vertical padding (2) + body + spacer (1) + pinned action bar (1)
+    let modal_height = body_rows
+        .saturating_add(6)
+        .min(area.height.saturating_sub(2));
+    let x = (area.width - modal_width) / 2;
+    let y = (area.height - modal_height) / 2;
+    let modal_area = Rect::new(x, y, modal_width, modal_height);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme.border_active)
+        .style(theme.surface)
+        .padding(ratatui::widgets::Padding::new(2, 2, 1, 1))
+        .title(" Accept App Store Terms ")
+        .title_style(theme.title);
+    let inner = block.inner(modal_area);
+
+    f.render_widget(ratatui::widgets::Clear, modal_area);
+    f.render_widget(block, modal_area);
+
+    let sections = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+
+    let body = Paragraph::new(body_lines)
+        .style(theme.surface)
+        .wrap(Wrap { trim: false });
+    f.render_widget(body, sections[0]);
+
+    let footer = if state.is_submitting {
+        Line::from(Span::styled("Please wait...", theme.label))
+    } else {
+        Line::from(vec![
+            Span::styled(" y ", theme.status_key),
+            Span::styled(" Accept   ", theme.status_desc),
+            Span::styled(" Esc/n ", theme.status_key),
+            Span::styled(" Cancel ", theme.status_desc),
+        ])
+    };
+    f.render_widget(Paragraph::new(footer).style(theme.surface), sections[1]);
+}
+
+fn wrapped_text_rows(text: &str, max_width: usize) -> u16 {
+    let width = max_width.max(1);
+    Span::raw(text).width().max(1).div_ceil(width) as u16
+}
+
 pub(super) fn format_bytes(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = 1024 * KB;
@@ -2078,6 +2406,7 @@ async fn run_download_task(
     tx: mpsc::UnboundedSender<Action>,
     id: usize,
     cancel_token: CancellationToken,
+    allow_terms_prompt: bool,
 ) {
     let mut account = account;
 
@@ -2099,7 +2428,25 @@ async fn run_download_task(
         .await
     {
         Some(Ok(item)) => item,
-        Some(Err(e)) => {
+        Some(Err(TuiPurchaseError::TermsRequired)) => {
+            if allow_terms_prompt {
+                tx.send(terms_required_action(
+                    account_id,
+                    &account,
+                    app_name,
+                    app::PendingTermsRetry::Download { download_id: id },
+                ))
+                .ok();
+            } else {
+                tx.send(Action::DownloadError {
+                    id,
+                    error: crate::commands::TERMS_STILL_REQUIRED_MSG.to_string(),
+                })
+                .ok();
+            }
+            return;
+        }
+        Some(Err(TuiPurchaseError::Other(e))) => {
             tx.send(Action::DownloadError { id, error: e }).ok();
             return;
         }
@@ -2721,10 +3068,15 @@ fn enqueue_download(
         external_version_id,
         None,
         cancel_token,
+        true,
     );
 }
 
 fn resume_download(app: &mut App_, id: usize) {
+    resume_download_with_terms_prompt(app, id, true);
+}
+
+fn resume_download_with_terms_prompt(app: &mut App_, id: usize, allow_terms_prompt: bool) {
     let Some((
         dl_account_id,
         dl_account_email,
@@ -2823,6 +3175,7 @@ fn resume_download(app: &mut App_, id: usize) {
         external_version_id,
         dest_dir,
         cancel_token,
+        allow_terms_prompt,
     );
 }
 
@@ -2841,6 +3194,7 @@ fn spawn_download_worker(
     external_version_id: Option<String>,
     dest_dir: Option<PathBuf>,
     cancel_token: CancellationToken,
+    allow_terms_prompt: bool,
 ) {
     let store = Arc::clone(&app.account_store);
     let inflight_partials = Arc::clone(&app.inflight_partials);
@@ -2876,8 +3230,108 @@ fn spawn_download_worker(
             tx,
             id,
             cancel_token,
+            allow_terms_prompt,
         )
         .await;
+    });
+}
+
+fn spawn_purchase_worker(
+    app: &mut App_,
+    account_id: AccountId,
+    target_app: ipatool_core::model::App,
+    platform: Platform,
+    allow_terms_prompt: bool,
+) {
+    let (mut account, cookie_path, client) = match app.session_for(&account_id) {
+        Ok(session) => (session.account, session.cookie_path, session.client),
+        Err(e) => {
+            app.status_message = format!("Failed to prepare account session: {e}");
+            return;
+        }
+    };
+    app.status_message = format!(
+        "Purchasing {} ({})...",
+        target_app.name,
+        platform.display_name()
+    );
+
+    let store = Arc::clone(&app.account_store);
+    let tx = app.action_tx.clone();
+    let app_id = target_app.id;
+
+    tokio::spawn(async move {
+        let result = {
+            let c = client.lock().await;
+            let res =
+                ipatool_core::api::purchase::purchase_with_platform(&c, app_id, &account, platform)
+                    .await;
+            if res.is_ok() {
+                c.save_cookies(&cookie_path).ok();
+            }
+            res
+        };
+        let final_result = match result {
+            Err(e) if e.is_token_expired() => {
+                if let Err(err) = tui_reauth_and_update(
+                    &client,
+                    &store,
+                    &account_id,
+                    &cookie_path,
+                    &mut account,
+                    &tx,
+                )
+                .await
+                {
+                    tx.send(Action::PurchaseError(err)).ok();
+                    return;
+                }
+                let c = client.lock().await;
+                let res = ipatool_core::api::purchase::purchase_with_platform(
+                    &c, app_id, &account, platform,
+                )
+                .await;
+                if res.is_ok() {
+                    c.save_cookies(&cookie_path).ok();
+                }
+                res
+            }
+            other => other,
+        };
+
+        match final_result {
+            Ok(()) => {
+                tx.send(Action::LicenseAcquired {
+                    account_id,
+                    app: target_app,
+                    platform,
+                    announce_purchase: true,
+                })
+                .ok();
+            }
+            Err(e) if e.is_terms_acceptance_required() => {
+                if allow_terms_prompt {
+                    tx.send(terms_required_action(
+                        account_id,
+                        &account,
+                        target_app.name.clone(),
+                        app::PendingTermsRetry::Purchase {
+                            app: target_app,
+                            platform,
+                        },
+                    ))
+                    .ok();
+                } else {
+                    tx.send(Action::PurchaseError(
+                        crate::commands::TERMS_STILL_REQUIRED_MSG.to_string(),
+                    ))
+                    .ok();
+                }
+            }
+            Err(e) => {
+                tx.send(Action::PurchaseError(e.to_string())).ok();
+            }
+        }
     });
 }
 
@@ -2952,6 +3406,7 @@ fn spawn_version_list_worker(
     target_app: ipatool_core::model::App,
     platform: Platform,
     auto_purchase: bool,
+    allow_terms_prompt: bool,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let account_id = app.effective_account_id()?;
     let mut account = app.account.clone()?;
@@ -2993,6 +3448,24 @@ fn spawn_version_list_worker(
                     tx.send(Action::VersionsLoaded { seq, versions }).ok();
                     return;
                 }
+                Err(e) if e.is_terms_acceptance_required() => {
+                    if allow_terms_prompt {
+                        tx.send(terms_required_action(
+                            account_id,
+                            &account,
+                            target_app.name.clone(),
+                            app::PendingTermsRetry::VersionPicker { seq },
+                        ))
+                        .ok();
+                    } else {
+                        tx.send(Action::VersionsError {
+                            seq,
+                            error: crate::commands::TERMS_STILL_REQUIRED_MSG.to_string(),
+                        })
+                        .ok();
+                    }
+                    return;
+                }
                 Err(e) if e.is_license_not_found() && auto_purchase && !purchase_attempted => {
                     last_error = Some(e.to_string());
                     tx.send(Action::VersionPickerLoadingNote {
@@ -3000,7 +3473,7 @@ fn spawn_version_list_worker(
                         note: format!("Claiming free license for {}...", target_app.name),
                     })
                     .ok();
-                    if let Err(err) = purchase_for_download(
+                    match purchase_for_download(
                         &client,
                         &store,
                         &account_id,
@@ -3012,8 +3485,29 @@ fn spawn_version_list_worker(
                     )
                     .await
                     {
-                        tx.send(Action::VersionsError { seq, error: err }).ok();
-                        return;
+                        Ok(()) => {}
+                        Err(TuiPurchaseError::TermsRequired) => {
+                            if allow_terms_prompt {
+                                tx.send(terms_required_action(
+                                    account_id,
+                                    &account,
+                                    target_app.name.clone(),
+                                    app::PendingTermsRetry::VersionPicker { seq },
+                                ))
+                                .ok();
+                            } else {
+                                tx.send(Action::VersionsError {
+                                    seq,
+                                    error: crate::commands::TERMS_STILL_REQUIRED_MSG.to_string(),
+                                })
+                                .ok();
+                            }
+                            return;
+                        }
+                        Err(TuiPurchaseError::Other(err)) => {
+                            tx.send(Action::VersionsError { seq, error: err }).ok();
+                            return;
+                        }
                     }
                     purchase_attempted = true;
                     tx.send(Action::LicenseAcquired {
@@ -3085,8 +3579,10 @@ fn spawn_version_meta_worker(
     app: &mut App_,
     seq: u64,
     app_id: i64,
+    app_name: String,
     platform: Platform,
     ext_id: String,
+    allow_terms_prompt: bool,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let account_id = app.effective_account_id()?;
     let mut account = app.account.clone()?;
@@ -3123,6 +3619,28 @@ fn spawn_version_meta_worker(
                         metadata: ResolvedVersionMeta::from(meta),
                     })
                     .ok();
+                    return;
+                }
+                Err(e) if e.is_terms_acceptance_required() => {
+                    if allow_terms_prompt {
+                        tx.send(terms_required_action(
+                            account_id,
+                            &account,
+                            app_name,
+                            app::PendingTermsRetry::VersionMeta {
+                                seq,
+                                external_version_id: ext_id,
+                            },
+                        ))
+                        .ok();
+                    } else {
+                        tx.send(Action::VersionMetadataError {
+                            seq,
+                            external_version_id: ext_id,
+                            error: crate::commands::TERMS_STILL_REQUIRED_MSG.to_string(),
+                        })
+                        .ok();
+                    }
                     return;
                 }
                 Err(e) if crate::commands::is_empty_song_list_error(&e) => {
@@ -3224,6 +3742,11 @@ fn spawn_ota_install(app: &mut App_, ipa_path: PathBuf) {
     });
 }
 
+enum TuiPurchaseError {
+    TermsRequired,
+    Other(String),
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn acquire_download_item(
     client: &Arc<Mutex<AppleClient>>,
@@ -3238,7 +3761,7 @@ async fn acquire_download_item(
     account: &mut ipatool_core::model::Account,
     tx: &mpsc::UnboundedSender<Action>,
     id: usize,
-) -> Result<ipatool_core::api::download::DownloadItem, String> {
+) -> Result<ipatool_core::api::download::DownloadItem, TuiPurchaseError> {
     let max_attempts = 3;
     let mut purchase_attempted = false;
     let mut last_error = None;
@@ -3258,6 +3781,9 @@ async fn acquire_download_item(
 
         match result {
             Ok(item) => return Ok(item),
+            Err(e) if e.is_terms_acceptance_required() => {
+                return Err(TuiPurchaseError::TermsRequired);
+            }
             Err(e) if e.is_license_not_found() && !purchase_attempted => {
                 last_error = Some(e.to_string());
                 tx.send(Action::DownloadProgress {
@@ -3299,7 +3825,9 @@ async fn acquire_download_item(
                 .ok();
             }
             Err(e) if e.is_license_not_found() => {
-                return Err("license not found after purchase".into());
+                return Err(TuiPurchaseError::Other(
+                    "license not found after purchase".into(),
+                ));
             }
             Err(e) if e.is_token_expired() && attempt + 1 < max_attempts => {
                 last_error = Some(e.to_string());
@@ -3307,46 +3835,27 @@ async fn acquire_download_item(
                     "Token expired, re-authenticating...".into(),
                 ))
                 .ok();
-                tui_reauth_and_update(client, store, account_id, cookie_path, account, tx).await?;
+                tui_reauth_and_update(client, store, account_id, cookie_path, account, tx)
+                    .await
+                    .map_err(TuiPurchaseError::Other)?;
             }
             Err(e)
                 if external_version_id.is_some()
                     && crate::commands::is_empty_song_list_error(&e) =>
             {
                 let vid = external_version_id.unwrap();
-                return Err(format!(
+                return Err(TuiPurchaseError::Other(format!(
                     "version id {vid} is no longer available from the App Store"
-                ));
+                )));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(TuiPurchaseError::Other(e.to_string())),
         }
     }
 
-    Err(last_error.map_or_else(
+    Err(TuiPurchaseError::Other(last_error.map_or_else(
         || "failed to get download info after retries".into(),
         |e| format!("failed to get download info after retries: {e}"),
-    ))
-}
-
-/// The TUI has no opt-in switch, so a terms block points at the CLI flag
-/// instead of looking like an unexplained failure. Returns only the reason
-/// without a "purchase failed:" prefix so each caller can supply its own context.
-fn purchase_error_text(error: &ipatool_core::error::ClientError, platform: Platform) -> String {
-    if error.is_terms_acceptance_required() {
-        let command = if platform == Platform::IPhone {
-            "ipatool purchase -b <bundle-id> --accept-terms".to_string()
-        } else {
-            format!(
-                "ipatool purchase -b <bundle-id> -p {} --accept-terms",
-                platform.as_str()
-            )
-        };
-        format!(
-            "App Store terms acceptance required; run `{command}` from the CLI, or accept the terms in the App Store"
-        )
-    } else {
-        error.to_string()
-    }
+    )))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3359,19 +3868,22 @@ async fn purchase_for_download(
     platform: Platform,
     account: &mut ipatool_core::model::Account,
     tx: &mpsc::UnboundedSender<Action>,
-) -> Result<(), String> {
+) -> Result<(), TuiPurchaseError> {
     let result = {
         let c = client.lock().await;
         ipatool_core::api::purchase::purchase_with_platform(&c, app_id, account, platform).await
     };
     match result {
         Ok(()) => Ok(()),
+        Err(e) if e.is_terms_acceptance_required() => Err(TuiPurchaseError::TermsRequired),
         Err(e) if e.is_token_expired() => {
             tx.send(Action::StatusMessage(
                 "Token expired, re-authenticating...".into(),
             ))
             .ok();
-            tui_reauth_and_update(client, store, account_id, cookie_path, account, tx).await?;
+            tui_reauth_and_update(client, store, account_id, cookie_path, account, tx)
+                .await
+                .map_err(TuiPurchaseError::Other)?;
             let retry = {
                 let c = client.lock().await;
                 let res = ipatool_core::api::purchase::purchase_with_platform(
@@ -3385,48 +3897,19 @@ async fn purchase_for_download(
             };
             match retry {
                 Ok(()) => Ok(()),
-                Err(e) => Err(format!(
-                    "purchase failed after re-auth: {}",
-                    purchase_error_text(&e, platform)
-                )),
+                Err(e) if e.is_terms_acceptance_required() => Err(TuiPurchaseError::TermsRequired),
+                Err(e) => Err(TuiPurchaseError::Other(format!(
+                    "purchase failed after re-auth: {e}"
+                ))),
             }
         }
-        Err(e) => Err(format!(
-            "purchase failed: {}",
-            purchase_error_text(&e, platform)
-        )),
+        Err(e) => Err(TuiPurchaseError::Other(format!("purchase failed: {e}"))),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use ipatool_core::error::{ClientError, StoreError};
-    use ipatool_core::model::Platform;
-
-    use super::{purchase_error_text, slice_from_display_col, truncate_to_display_width};
-
-    #[test]
-    fn purchase_error_text_formats_terms_hint_per_platform() {
-        let err = ClientError::Store(StoreError::TermsAcceptanceRequired);
-
-        assert_eq!(
-            purchase_error_text(&err, Platform::IPhone),
-            "App Store terms acceptance required; run `ipatool purchase -b <bundle-id> --accept-terms` from the CLI, or accept the terms in the App Store"
-        );
-        assert_eq!(
-            purchase_error_text(&err, Platform::MacOS),
-            "App Store terms acceptance required; run `ipatool purchase -b <bundle-id> -p macos --accept-terms` from the CLI, or accept the terms in the App Store"
-        );
-    }
-
-    #[test]
-    fn purchase_error_text_returns_bare_reason_for_other_errors() {
-        let err = ClientError::Store(StoreError::RateLimited);
-        assert_eq!(
-            purchase_error_text(&err, Platform::IPhone),
-            "rate limited (HTTP 429)"
-        );
-    }
+    use super::{slice_from_display_col, truncate_to_display_width};
 
     #[test]
     fn display_width_helpers_handle_cjk_and_tiny_bounds() {

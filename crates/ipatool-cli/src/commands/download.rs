@@ -14,8 +14,9 @@ use ipatool_core::ipa::patch;
 use ipatool_core::model::{Account, AccountId, PackageFormat, Platform};
 
 use super::{
-    is_empty_song_list_error, map_reauth_error_for_refresh, maybe_emit_cross_region_hint,
-    purchase_with_recovery, reauth_or_fail, resolve_app_id_or_purchased, version_not_found_error,
+    accept_terms_with_confirmation, is_empty_song_list_error, map_reauth_error_for_refresh,
+    maybe_emit_cross_region_hint, purchase_with_recovery, reauth_or_fail,
+    resolve_app_id_or_purchased, version_not_found_error,
 };
 
 const MAX_ATTEMPTS: u32 = 3;
@@ -30,6 +31,7 @@ pub async fn download(
     output: Option<PathBuf>,
     do_purchase: bool,
     accept_terms: bool,
+    non_interactive: bool,
     platform: Platform,
     account: &Account,
     explicit_account: bool,
@@ -44,6 +46,7 @@ pub async fn download(
         output,
         do_purchase,
         accept_terms,
+        non_interactive,
         platform,
         account,
     )
@@ -61,6 +64,7 @@ async fn download_inner(
     output: Option<PathBuf>,
     do_purchase: bool,
     accept_terms: bool,
+    non_interactive: bool,
     platform: Platform,
     account: &Account,
 ) -> Result<()> {
@@ -80,11 +84,12 @@ async fn download_inner(
     .await?;
 
     eprintln!("Requesting download info ({})...", platform.display_name());
-    let mut item = None;
     let mut purchase_attempted = false;
-    let mut last_download_error = None;
+    let mut terms_accepted = false;
+    let mut terms_reauthed = false;
+    let mut reauth_attempts = 0u32;
 
-    for attempt in 0..MAX_ATTEMPTS {
+    let item = loop {
         match api::download::get_download_info_for_platform(
             client,
             resolved_app_id,
@@ -94,12 +99,21 @@ async fn download_inner(
         )
         .await
         {
-            Ok(i) => {
-                item = Some(i);
-                break;
+            Ok(i) => break i,
+            Err(e) if e.is_terms_acceptance_required() => {
+                accept_terms_with_confirmation(
+                    client,
+                    store,
+                    account_id,
+                    &mut account,
+                    accept_terms,
+                    non_interactive,
+                    &mut terms_reauthed,
+                    &mut terms_accepted,
+                )
+                .await?;
             }
             Err(e) if e.is_license_not_found() && do_purchase && !purchase_attempted => {
-                last_download_error = Some(e.to_string());
                 eprintln!("License not found, purchasing...");
                 purchase_with_recovery(
                     client,
@@ -109,6 +123,8 @@ async fn download_inner(
                     platform,
                     &mut account,
                     accept_terms,
+                    non_interactive,
+                    &mut terms_accepted,
                 )
                 .await?;
                 purchase_attempted = true;
@@ -117,13 +133,13 @@ async fn download_inner(
             Err(e) if e.is_license_not_found() && do_purchase => {
                 return Err(e).context("license not found after purchase");
             }
-            Err(e) if e.is_token_expired() && attempt + 1 < MAX_ATTEMPTS => {
-                last_download_error = Some(e.to_string());
-                eprintln!(
-                    "Token expired, re-authenticating (attempt {})...",
-                    attempt + 1
-                );
+            Err(e) if e.is_token_expired() && reauth_attempts + 1 < MAX_ATTEMPTS => {
+                reauth_attempts += 1;
+                eprintln!("Token expired, re-authenticating (attempt {reauth_attempts})...");
                 account = reauth_or_fail(client, store, account_id, &account).await?;
+            }
+            Err(e) if e.is_token_expired() => {
+                return Err(e).context("failed to get download info after retries");
             }
             Err(e) if e.is_license_not_found() => {
                 return Err(e).context("license not found (use --purchase to acquire)");
@@ -139,14 +155,7 @@ async fn download_inner(
                 return Err(e).context("failed to get download info");
             }
         }
-    }
-
-    let item = item.with_context(|| {
-        last_download_error.map_or_else(
-            || "failed to get download info after retries".to_string(),
-            |e| format!("failed to get download info after retries: {e}"),
-        )
-    })?;
+    };
 
     let package_format = item
         .resolved_package_format(platform)

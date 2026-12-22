@@ -9,7 +9,7 @@ use ipatool_core::credential::StoreLocation;
 use ipatool_core::model::{Account, AccountId, App, Platform};
 use ipatool_core::ota::OtaEvent;
 
-use super::app::{ActiveTab, DownloadStage};
+use super::app::{ActiveTab, DownloadStage, PendingTermsRetry};
 use super::ota::OtaUiState;
 use super::versions::{ResolvedVersionMeta, VersionItem};
 
@@ -161,6 +161,24 @@ pub enum Action {
         announce_purchase: bool,
     },
     PurchaseError(String),
+
+    TermsAcceptanceRequired {
+        account_id: AccountId,
+        account_email: String,
+        account_country: String,
+        app_name: String,
+        retry: PendingTermsRetry,
+    },
+    ConfirmAcceptTerms,
+    CancelAcceptTerms,
+    TermsAccepted {
+        account_id: AccountId,
+        version: u64,
+    },
+    TermsAcceptError {
+        account_id: AccountId,
+        error: String,
+    },
 
     ShowPopup(String),
     ClosePopup,

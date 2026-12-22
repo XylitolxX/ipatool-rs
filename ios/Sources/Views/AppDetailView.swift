@@ -554,7 +554,7 @@ struct AppDetailView: View {
         }
     }
 
-    private func claimFreeLicense() {
+    private func claimFreeLicense(allowTermsPrompt: Bool = true) {
         guard let core = store.core else { return }
         guard let activeAccount = store.account else {
             store.selectedTab = .account
@@ -572,6 +572,23 @@ struct AppDetailView: View {
                     store.insertPurchasedAppIfLoaded(app: currentApp)
                 }
                 store.alertMessage = L10n.fmt("detail.license_claimed_message", currentApp.name)
+            } catch FfiError.TermsAcceptanceRequired {
+                isClaimingLicense = false
+                if allowTermsPrompt {
+                    let presented = store.requestTermsAcceptance(
+                        accountId: accountId,
+                        onAccepted: {
+                            if store.account?.id == accountId {
+                                claimFreeLicense(allowTermsPrompt: false)
+                            }
+                        }
+                    )
+                    if !presented {
+                        store.alertMessage = L10n.tr("error.terms_acceptance_required")
+                    }
+                } else {
+                    store.alertMessage = L10n.tr("terms.error.still_required")
+                }
             } catch {
                 isClaimingLicense = false
                 store.alertMessage = Formatters.friendlyError(error)
@@ -588,7 +605,7 @@ struct AppDetailView: View {
         versionError = nil
     }
 
-    private func fetchVersions() {
+    private func fetchVersions(allowTermsPrompt: Bool = true) {
         guard let core = store.core else { return }
         guard let activeAccount = store.account else {
             store.selectedTab = .account
@@ -615,6 +632,30 @@ struct AppDetailView: View {
                 if shouldAutoPurchase && store.account?.id == accountId {
                     store.insertPurchasedAppIfLoaded(app: currentApp)
                 }
+            } catch FfiError.TermsAcceptanceRequired {
+                guard seq == versionRequestSeq else { return }
+                isLoadingVersions = false
+                if allowTermsPrompt {
+                    versionError = L10n.tr("error.terms_acceptance_required")
+                    store.requestTermsAcceptance(
+                        accountId: accountId,
+                        onAccepted: {
+                            if seq == versionRequestSeq && store.account?.id == accountId {
+                                fetchVersions(allowTermsPrompt: false)
+                            }
+                        },
+                        onFailed: { err in
+                            if seq == versionRequestSeq {
+                                versionError = L10n.fmt(
+                                    "terms.error.accept_failed",
+                                    Formatters.friendlyError(err)
+                                )
+                            }
+                        }
+                    )
+                } else {
+                    versionError = L10n.tr("terms.error.still_required")
+                }
             } catch {
                 guard seq == versionRequestSeq else { return }
                 versionError = Formatters.friendlyError(error)
@@ -623,13 +664,14 @@ struct AppDetailView: View {
         }
     }
 
-    private func inspectSingleVersion(_ externalId: String) {
+    private func inspectSingleVersion(_ externalId: String, allowTermsPrompt: Bool = true) {
         guard let core = store.core, !inspectingIds.contains(externalId) else { return }
-        guard store.account != nil else {
+        guard let activeAccount = store.account else {
             store.selectedTab = .account
             store.alertMessage = L10n.tr("detail.auth_required_for_versions")
             return
         }
+        let accountId = activeAccount.id
         let seq = versionRequestSeq
         let currentApp = app
         inspectingIds.insert(externalId)
@@ -644,6 +686,24 @@ struct AppDetailView: View {
                 guard seq == versionRequestSeq else { return }
                 resolvedMetadata[externalId] = meta
                 inspectingIds.remove(externalId)
+            } catch FfiError.TermsAcceptanceRequired {
+                guard seq == versionRequestSeq else { return }
+                inspectingIds.remove(externalId)
+                if allowTermsPrompt {
+                    let presented = store.requestTermsAcceptance(
+                        accountId: accountId,
+                        onAccepted: {
+                            if seq == versionRequestSeq && store.account?.id == accountId {
+                                inspectSingleVersion(externalId, allowTermsPrompt: false)
+                            }
+                        }
+                    )
+                    if !presented {
+                        store.alertMessage = L10n.tr("error.terms_acceptance_required")
+                    }
+                } else {
+                    store.alertMessage = L10n.tr("terms.error.still_required")
+                }
             } catch {
                 guard seq == versionRequestSeq else { return }
                 inspectingIds.remove(externalId)

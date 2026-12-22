@@ -70,6 +70,11 @@ fn list_versions_from_response_dict_for_platform(
     platform: Platform,
     pinned_version: Option<&str>,
 ) -> Result<ListVersionsOutput, ClientError> {
+    if !crate::api::download::has_non_empty_song_list(dict)
+        && crate::error::is_terms_page_action(dict)
+    {
+        return Err(ClientError::Store(StoreError::TermsAcceptanceRequired));
+    }
     match StoreError::from_plist_dict(dict) {
         Some(StoreError::LicenseAlreadyExists) if dict.contains_key("songList") => {}
         Some(err) => return Err(ClientError::Store(err)),
@@ -728,5 +733,63 @@ mod tests {
         .expect("legacy songList dictionary format must remain compatible");
         assert_eq!(map_out.versions.len(), 1);
         assert_eq!(map_out.versions[0].external_version_id, "810000001");
+    }
+
+    #[test]
+    fn list_versions_maps_terms_page_action_and_3038_to_terms_required() {
+        let mut action = plist::Dictionary::new();
+        action.insert("kind".into(), plist::Value::String("Goto".into()));
+        action.insert(
+            "url".into(),
+            plist::Value::String(
+                "https://p35-buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/termsPage".into(),
+            ),
+        );
+        let mut dict = HashMap::new();
+        dict.insert("action".into(), plist::Value::Dictionary(action));
+
+        assert!(matches!(
+            list_versions_from_response_dict_for_platform(497799835, &dict, Platform::IPhone, None),
+            Err(ClientError::Store(StoreError::TermsAcceptanceRequired))
+        ));
+
+        let mut empty_array_dict = dict.clone();
+        empty_array_dict.insert("songList".into(), plist::Value::Array(Vec::new()));
+        assert!(matches!(
+            list_versions_from_response_dict_for_platform(
+                497799835,
+                &empty_array_dict,
+                Platform::IPhone,
+                None,
+            ),
+            Err(ClientError::Store(StoreError::TermsAcceptanceRequired))
+        ));
+
+        let mut empty_map_dict = dict;
+        empty_map_dict.insert(
+            "songList".into(),
+            plist::Value::Dictionary(plist::Dictionary::new()),
+        );
+        assert!(matches!(
+            list_versions_from_response_dict_for_platform(
+                497799835,
+                &empty_map_dict,
+                Platform::IPhone,
+                None,
+            ),
+            Err(ClientError::Store(StoreError::TermsAcceptanceRequired))
+        ));
+
+        let mut code_dict = HashMap::new();
+        code_dict.insert("failureType".into(), plist::Value::String("3038".into()));
+        assert!(matches!(
+            list_versions_from_response_dict_for_platform(
+                497799835,
+                &code_dict,
+                Platform::IPhone,
+                None,
+            ),
+            Err(ClientError::Store(StoreError::TermsAcceptanceRequired))
+        ));
     }
 }

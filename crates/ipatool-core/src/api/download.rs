@@ -598,7 +598,7 @@ async fn send_commerce_request(
     }
 }
 
-fn has_non_empty_song_list(dict: &HashMap<String, plist::Value>) -> bool {
+pub(crate) fn has_non_empty_song_list(dict: &HashMap<String, plist::Value>) -> bool {
     match dict.get("songList") {
         Some(plist::Value::Array(items)) => !items.is_empty(),
         Some(plist::Value::Dictionary(map)) => !map.is_empty(),
@@ -607,6 +607,9 @@ fn has_non_empty_song_list(dict: &HashMap<String, plist::Value>) -> bool {
 }
 
 fn is_empty_download_response(dict: &HashMap<String, plist::Value>) -> bool {
+    if crate::error::is_terms_page_action(dict) {
+        return false;
+    }
     let failure_empty = dict
         .get("failureType")
         .and_then(plist::Value::as_string)
@@ -1004,6 +1007,9 @@ fn json_scalar_to_string(v: &serde_json::Value) -> Option<String> {
 pub(crate) fn download_item_from_response_dict(
     dict: &HashMap<String, plist::Value>,
 ) -> Result<DownloadItem, ClientError> {
+    if !has_non_empty_song_list(dict) && crate::error::is_terms_page_action(dict) {
+        return Err(ClientError::Store(StoreError::TermsAcceptanceRequired));
+    }
     match StoreError::from_plist_dict(dict) {
         Some(StoreError::LicenseAlreadyExists) => {
             if let Some(item) = download_item_from_dict(dict)? {
@@ -3062,5 +3068,32 @@ mod tests {
         assert_eq!(resumed_written, payload.len() as u64);
         assert_eq!(tokio::fs::read(&part_path).await.unwrap(), *payload);
         let _ = tokio::fs::remove_file(&part_path).await;
+    }
+
+    #[test]
+    fn download_response_maps_terms_page_action_and_3038_to_terms_required() {
+        let mut action = plist::Dictionary::new();
+        action.insert("kind".into(), plist::Value::String("Goto".into()));
+        action.insert(
+            "url".into(),
+            plist::Value::String(
+                "https://p35-buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/termsPage".into(),
+            ),
+        );
+        let mut dict = HashMap::new();
+        dict.insert("action".into(), plist::Value::Dictionary(action));
+
+        assert!(!is_empty_download_response(&dict));
+        assert!(matches!(
+            download_item_from_response_dict(&dict),
+            Err(ClientError::Store(StoreError::TermsAcceptanceRequired))
+        ));
+
+        let mut code_dict = HashMap::new();
+        code_dict.insert("failureType".into(), plist::Value::String("3038".into()));
+        assert!(matches!(
+            download_item_from_response_dict(&code_dict),
+            Err(ClientError::Store(StoreError::TermsAcceptanceRequired))
+        ));
     }
 }

@@ -10,7 +10,7 @@ pub enum StoreError {
     PasswordTokenRejected(String),
     #[error("sign-in required")]
     SignInRequired,
-    #[error("Apple requires accepting the updated App Store terms")]
+    #[error("Apple requires accepting the current App Store terms")]
     TermsAcceptanceRequired,
     #[error("license not found")]
     LicenseNotFound,
@@ -39,6 +39,18 @@ fn format_unknown_store_error(code: &str, message: &str) -> String {
         (true, false) => format!("Apple store error: {message}"),
         (true, true) => "Apple store error".to_string(),
     }
+}
+
+pub(crate) fn is_terms_page_action(dict: &HashMap<String, plist::Value>) -> bool {
+    dict.get("action")
+        .and_then(plist::Value::as_dictionary)
+        .is_some_and(|action| {
+            action.get("kind").and_then(plist::Value::as_string) == Some("Goto")
+                && action
+                    .get("url")
+                    .and_then(plist::Value::as_string)
+                    .is_some_and(|url| url.contains("termsPage"))
+        })
 }
 
 pub(crate) fn dialog_error_message(dict: &HashMap<String, plist::Value>) -> Option<String> {

@@ -34,6 +34,7 @@ struct IpatoolIOSApp: App {
                 .environmentObject(store.downloads)
                 .environmentObject(store.updateChecker)
                 .environmentObject(otaManager)
+                .termsConfirmationAlert(store: store)
                 .task {
                     #if DEBUG
                     guard fixtureScene == nil else { return }

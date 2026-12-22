@@ -358,10 +358,10 @@ _ipatool() {
             fi
             case "$subcmd" in
                 list)
-                    COMPREPLY=( $(compgen -W "-i --app-id -b --bundle-identifier -p --platform $global_opts" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "-i --app-id -b --bundle-identifier --accept-terms -p --platform $global_opts" -- "$cur") )
                     ;;
                 meta)
-                    COMPREPLY=( $(compgen -W "-i --app-id -b --bundle-identifier --version-id -p --platform $global_opts" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "-i --app-id -b --bundle-identifier --version-id --accept-terms -p --platform $global_opts" -- "$cur") )
                     ;;
             esac
             ;;
@@ -569,6 +569,7 @@ _ipatool() {
                                     _arguments \
                                         '(-i --app-id)'{-i,--app-id}'=[Numeric App ID]:app_id:' \
                                         '(-b --bundle-identifier)'{-b,--bundle-identifier}'=[App bundle identifier]:bundle_id:' \
+                                        '--accept-terms[Accept pending App Store terms if required]' \
                                         '(-p --platform)'{-p,--platform}'=[Target platform]:platform:(iphone ipad tvos macos visionos)' \
                                         '--account=[Select saved Apple ID account]:account:_ipatool_accounts' \
                                         '--format=[Output format]:format:(text json)' \
@@ -580,6 +581,7 @@ _ipatool() {
                                         '(-i --app-id)'{-i,--app-id}'=[Numeric App ID]:app_id:' \
                                         '(-b --bundle-identifier)'{-b,--bundle-identifier}'=[App bundle identifier]:bundle_id:' \
                                         '--version-id=[Historical external version ID]:version_id:' \
+                                        '--accept-terms[Accept pending App Store terms if required]' \
                                         '(-p --platform)'{-p,--platform}'=[Target platform]:platform:(iphone ipad tvos macos visionos)' \
                                         '--account=[Select saved Apple ID account]:account:_ipatool_accounts' \
                                         '--format=[Output format]:format:(text json)' \
@@ -758,6 +760,7 @@ complete -c ipatool -n "__ipatool_using_exact_subcommand version" -a list -d "Li
 complete -c ipatool -n "__ipatool_using_exact_subcommand version" -a meta -d "Inspect version metadata"
 complete -c ipatool -n "__ipatool_using_subcommand version list; or __ipatool_using_subcommand version meta" -s i -l app-id -r -d "Numeric App ID"
 complete -c ipatool -n "__ipatool_using_subcommand version list; or __ipatool_using_subcommand version meta" -s b -l bundle-identifier -r -d "App bundle identifier"
+complete -c ipatool -n "__ipatool_using_subcommand version list; or __ipatool_using_subcommand version meta" -l accept-terms -d "Accept pending App Store terms if required"
 complete -c ipatool -n "__ipatool_using_subcommand version list; or __ipatool_using_subcommand version meta" -s p -l platform -r -a "iphone ipad tvos macos visionos" -d "Target platform"
 complete -c ipatool -n "__ipatool_using_subcommand version meta" -l version-id -r -d "Historical external version ID"
 
