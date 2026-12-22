@@ -94,7 +94,11 @@ mise use -g "ubi:Kosthi/ipatool-rs[exe=ipatool]"
 
 ### iOS 客户端
 
-独立 SwiftUI 客户端（`ipatool-ios.ipa`，约 5 MB，中英双语）——**无需越狱、无需 JIT**，安装后日常即可独立在手机上运行：
+独立 SwiftUI 客户端（`ipatool-ios.ipa`，约 5 MB，中英双语）——**免 JIT、免越狱**，安装后日常即可独立在手机上运行：
+
+<p align="center">
+  <a href="media/ios-showcase-zh.jpg"><img src="media/ios-showcase-zh.jpg" alt="ipatool iOS 客户端预览 — 免 JIT App Store 应用下载与降级" width="840"></a>
+</p>
 
 <p>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json&amp;r=sidestore"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E6%B7%BB%E5%8A%A0-SideStore-8E5FF5?style=for-the-badge" alt="一键添加到 SideStore"></a>

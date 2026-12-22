@@ -94,7 +94,11 @@ mise use -g "ubi:Kosthi/ipatool-rs[exe=ipatool]"
 
 ### iOS App
 
-Standalone SwiftUI client (`ipatool-ios.ipa`, ~5 MB, EN/zh-Hans) — **no jailbreak, no JIT**, runs on-device once installed:
+Standalone SwiftUI client (`ipatool-ios.ipa`, ~5 MB, EN/zh-Hans) — **zero JIT, no jailbreak**, runs on-device once installed:
+
+<p align="center">
+  <a href="media/ios-showcase.jpg"><img src="media/ios-showcase.jpg" alt="ipatool iOS app preview — zero-JIT App Store downloader and downgrader" width="840"></a>
+</p>
 
 <p>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json&amp;r=sidestore"><img src="https://img.shields.io/badge/Add%20to-SideStore-8E5FF5?style=for-the-badge" alt="Add to SideStore"></a>
