@@ -54,39 +54,39 @@ IPAD_SCREENSHOTS: tuple[tuple[str, int, int], ...] = (
 )
 
 SOURCE_SUBTITLE_EN = (
-    "Official source for ipatool — No Jailbreak, No JIT App Store downloader"
+    "Official source for ipatool — Zero-JIT App Store IPA downloader"
 )
-SOURCE_SUBTITLE_ZH = "ipatool 官方软件源 — 免越狱 · 免 JIT App Store 下载与降级工具"
+SOURCE_SUBTITLE_ZH = "ipatool 官方软件源 — 零 JIT App Store 下载与降级工具"
 
 SOURCE_DESCRIPTION_EN = (
-    "Official source for ipatool-rs — an open-source App Store IPA downloader "
-    "& downgrader for iPhone and iPad with no jailbreak and zero JIT required.\n\n"
+    "Official source for ipatool-rs — an open-source, zero-JIT App Store IPA "
+    "downloader & downgrader for iPhone and iPad (no jailbreak required).\n\n"
     "Search across 147 storefronts and 5 Apple platforms, switch seamlessly "
     "between multiple Apple IDs, recover purchased or delisted apps, downgrade "
     "to historical versions, and install IPAs directly on-device with Zero-CA "
     "OTA or TrollStore."
 )
 SOURCE_DESCRIPTION_ZH = (
-    "ipatool-rs 官方软件源 — 开源的 iPhone 与 iPad 原生 App Store 下载与降级工具，"
-    "全程免越狱、零 JIT。\n\n"
+    "ipatool-rs 官方软件源 — 开源、零 JIT 的 iPhone 与 iPad 原生 App Store "
+    "下载与降级工具（无需越狱）。\n\n"
     "支持 147 个国家/地区与 5 大 Apple 平台检索、多地区 Apple ID 一键切换、"
     "已购与下架应用找回、历史版本降级，以及免装根证书原地 OTA 直装或 "
     "TrollStore 安装。"
 )
 
-APP_SUBTITLE_EN = "No Jailbreak, No JIT — App Store Downloader"
-APP_SUBTITLE_ZH = "免越狱 · 免 JIT 官方 App Store IPA 下载与降级"
+APP_SUBTITLE_EN = "Zero-JIT App Store Downloader & Downgrader"
+APP_SUBTITLE_ZH = "零 JIT App Store IPA 下载与历史版本降级"
 
 APP_DESCRIPTION_EN = (
-    "No jailbreak, no JIT, and no computer required — download, downgrade, and "
-    "install official App Store apps directly on your iPhone or iPad.\n\n"
+    "Zero JIT, no computer, and no jailbreak required — download, downgrade, "
+    "and install official App Store apps directly on your iPhone or iPad.\n\n"
     "Powered by a native Rust core, SwiftUI interface, and built-in zero-JIT "
     "Unicorn-TCI engine, ipatool puts a full multi-region App Store toolkit "
     "right in your pocket.\n\n"
     "Key Features:\n"
-    "• No Jailbreak & Zero JIT — Runs completely on-device via a built-in "
-    "Unicorn-TCI engine with no jailbreak, no JIT activation, and no computer "
-    "pairing required.\n"
+    "• Zero JIT Out of the Box — Built-in Unicorn-TCI engine runs completely "
+    "on-device with no JIT activation, no StikDebug or pairing files, and no "
+    "jailbreak required.\n"
     "• Multi-Account Switching — Save multiple regional Apple IDs (US, JP, CN, "
     "and more) with custom aliases and switch with one tap, without "
     "interrupting active downloads.\n"
@@ -118,13 +118,13 @@ APP_DESCRIPTION_EN = (
 )
 
 APP_DESCRIPTION_ZH = (
-    "免越狱、免 JIT、无需连接电脑 — 直接在 iPhone 或 iPad 上搜索、降级并安装官方 "
+    "零 JIT、无需电脑、免越狱 — 直接在 iPhone 或 iPad 上搜索、降级并安装官方 "
     "App Store 应用。\n\n"
-    "ipatool 采用原生 Rust 核心、SwiftUI 界面与内置免 JIT Unicorn-TCI 引擎，"
+    "ipatool 采用原生 Rust 核心、SwiftUI 界面与内置零 JIT Unicorn-TCI 引擎，"
     "将跨区 App Store 下载、历史版本降级与原地安装装进口袋。\n\n"
     "核心功能：\n"
-    "• 免越狱 · 零 JIT — 内置 Unicorn-TCI 引擎全本地运行，无需越狱、无需开启 JIT，"
-    "也无需配对电脑。\n"
+    "• 零 JIT 开箱即用 — 内置 Unicorn-TCI 引擎全本地运行，无需激活 JIT、"
+    "无需 StikDebug 或配对文件，也无需越狱。\n"
     "• 多账号秒切 — 支持保存多个国家/地区的 Apple ID（如美区、日区、国区）"
     "并自定义别名，一键切换账号且不中断后台下载。\n"
     "• 5 大平台与 147 个地区 — 自由切换全球 App Store 商店区，下载 iPhone、"
