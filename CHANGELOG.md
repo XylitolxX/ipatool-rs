@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-21
+
+### 🚀 Features
+
+- **ota:** add Zero-CA OTA installation for on-device iOS and desktop LAN QR installs via stateless HTTPS manifest reflector (`--reflector`, customizable in iOS), with automatic offline Local-CA fallback and iOS 15–16 `LocalOnly` mDNS (`ipatool-ota.local`) support ([#46](https://github.com/Kosthi/ipatool-rs/pull/46))
+- **terms:** unify explicit opt-in App Store terms confirmation across iOS (native alert + `accept_terms_for_account`), TUI (`y` confirmation modal with multi-download merge & account pinning), and CLI (`[y/N]` interactive prompt + `--accept-terms` on `purchase`, `download`, `version list`, and `version meta`) for both new accounts and updated terms ([#49](https://github.com/Kosthi/ipatool-rs/pull/49), closes [#35](https://github.com/Kosthi/ipatool-rs/issues/35))
+- **ios:** add About page, automatic GitHub Release update checker with interactive toast & tab badge, privacy-redacted Rust/iOS Diagnostics log viewer & exporter, and polished adaptive UI across Liquid Glass, iPhone Duo foldables, and Bold Text ([#47](https://github.com/Kosthi/ipatool-rs/pull/47))
+
+### ⚡ Performance
+
+- **core:** accelerate Unicorn-TCI macOS `.pkg` decryption (~2.5× faster StoreAgent boot via exact W^X segment mapping, Unicorn 2.1.4 TCI fast-path/threaded dispatch, and event-driven Apple timer waits) and overlap FairPlay decrypter startup with encrypted `.pkg` downloads ([#47](https://github.com/Kosthi/ipatool-rs/pull/47))
+
+### 🐛 Bug Fixes
+
+- **tui:** add multi-tier terminal color adaptation (`TrueColor` / `Ansi256` / `Ansi16` / `NoColor`), safe narrow `80×24` rendering, and hardened Ratatui alternate-screen lifecycle & exit cleanup ([#45](https://github.com/Kosthi/ipatool-rs/pull/45))
+- **ios:** polish Diagnostics, About, Settings, and Library row layout, Engine typography, and official GitHub branding ([#48](https://github.com/Kosthi/ipatool-rs/pull/48))
+
 ## [0.5.1] - 2026-12-16
 
 ### 🐛 Bug Fixes
@@ -207,6 +224,7 @@ No more tedious terminal commands or endlessly signing out and back in to switch
 - add installable release artifacts
 - add CI and release workflows
 - add commit convention and changelog tooling
+[0.5.2]: https://github.com/Kosthi/ipatool-rs/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Kosthi/ipatool-rs/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Kosthi/ipatool-rs/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Kosthi/ipatool-rs/compare/v0.3.1...v0.4.0
