@@ -20,8 +20,10 @@ on:
       - "patches/**"
       - "scripts/**"
       - "ios/**"
+      - "media/altstore/**"
       - ".github/workflows/ios.yml"
       - ".github/scripts/generate_altstore_source.py"
+      - ".github/scripts/test_generate_altstore_source.py"
   pull_request:
     branches: [master]
     paths:
@@ -32,8 +34,10 @@ on:
       - "patches/**"
       - "scripts/**"
       - "ios/**"
+      - "media/altstore/**"
       - ".github/workflows/ios.yml"
       - ".github/scripts/generate_altstore_source.py"
+      - ".github/scripts/test_generate_altstore_source.py"
 
 env:
   CARGO_TERM_COLOR: always
@@ -58,6 +62,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || (github.event_name == 'workflow_dispatch' && inputs.release_tag) || '' }}
+
+      - name: Validate AltStore/SideStore source generator and assets
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
       - name: Select latest Xcode 26 if installed
         run: |
