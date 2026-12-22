@@ -299,7 +299,7 @@
 "about.update.check_failed" = "检查失败";
 "about.community.section" = "项目与社区";
 "about.community.footer" = "开源免费，如果觉得好用，欢迎去 GitHub 点个 Star 支持。";
-"about.link.github_star" = "GitHub 主页";
-"about.link.telegram" = "Telegram 交流群";
+"about.link.github_star" = "GitHub";
+"about.link.telegram" = "Telegram 群";
 "about.link.issues" = "反馈问题";
 "about.link.releases" = "所有版本";

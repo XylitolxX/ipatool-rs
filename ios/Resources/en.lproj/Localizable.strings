@@ -248,7 +248,7 @@
 "ota.error.unsupported_platform" = "Only iPhone & iPad IPAs can be installed on-device. Use Export for other platforms.";
 
 /* OTA Install Settings */
-"account.ota.section" = "On-Device Install";
+"account.ota.section" = "App Install";
 "account.ota.mode_label" = "Install Mode";
 "account.ota.mode.automatic" = "Automatic (Zero-CA Preferred)";
 "account.ota.mode.automatic_short" = "Automatic";
@@ -294,12 +294,12 @@
 "about.update.bubble_action" = "View";
 "about.update.available_title" = "Update Available";
 "about.update.available_footer" = "Open GitHub Releases to view release notes and download the latest IPA.";
-"about.update.check_action" = "Check for Updates";
+"about.update.check_action" = "Check Updates";
 "about.update.up_to_date" = "Up to Date";
 "about.update.check_failed" = "Check Failed";
 "about.community.section" = "Project & Community";
 "about.community.footer" = "Free and open source. If you find it useful, consider starring it on GitHub.";
-"about.link.github_star" = "Star on GitHub";
-"about.link.telegram" = "Telegram Group";
+"about.link.github_star" = "GitHub";
+"about.link.telegram" = "Telegram";
 "about.link.issues" = "Report an Issue";
 "about.link.releases" = "Releases";

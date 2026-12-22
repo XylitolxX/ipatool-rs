@@ -178,26 +178,63 @@ struct AdaptiveRowDownloadButton: View {
 
 /// Native iOS Settings-style 28×28 continuous rounded-square icon badge.
 struct SettingsIconBadge: View {
-    let systemName: String
-    let color: Color
+    @Environment(\.colorScheme) private var colorScheme
+    private let systemName: String?
+    private let assetName: String?
+    private let color: Color
+    private let subtleDarkOutline: Bool
+
+    init(systemName: String, color: Color) {
+        self.systemName = systemName
+        self.assetName = nil
+        self.color = color
+        self.subtleDarkOutline = false
+    }
+
+    init(assetName: String, color: Color, subtleDarkOutline: Bool = false) {
+        self.systemName = nil
+        self.assetName = assetName
+        self.color = color
+        self.subtleDarkOutline = subtleDarkOutline
+    }
+
+    @ViewBuilder
+    private var iconContent: some View {
+        if let assetName {
+            Image(assetName)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 17, height: 17)
+                .foregroundColor(.white)
+        } else if let systemName {
+            Image(systemName: systemName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+        }
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         Group {
             if #available(iOS 16.0, *) {
-                Image(systemName: systemName)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                iconContent
                     .frame(width: 28, height: 28)
                     .background(color.gradient, in: shape)
             } else {
-                Image(systemName: systemName)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                iconContent
                     .frame(width: 28, height: 28)
                     .background(color, in: shape)
             }
         }
+        .overlay(
+            shape.strokeBorder(
+                subtleDarkOutline && colorScheme == .dark
+                    ? Color.white.opacity(0.16)
+                    : Color.clear,
+                lineWidth: 0.75
+            )
+        )
         .accessibilityHidden(true)
     }
 }

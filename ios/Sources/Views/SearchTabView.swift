@@ -324,7 +324,7 @@ private struct SearchAppRow: View, Equatable {
 
     private var standardLayout: some View {
         HStack(spacing: 12) {
-            AppArtworkView(urlString: app.artworkUrl, size: 58)
+            AppArtworkView(urlString: app.artworkUrl, size: 56)
                 .equatable()
 
             VStack(alignment: .leading, spacing: 4) {
@@ -377,7 +377,7 @@ private struct SearchAppRow: View, Equatable {
     private var accessibilityLayout: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                AppArtworkView(urlString: app.artworkUrl, size: 54)
+                AppArtworkView(urlString: app.artworkUrl, size: 52)
                     .equatable()
                 Spacer()
                 AdaptiveRowDownloadButton(

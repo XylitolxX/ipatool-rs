@@ -279,16 +279,17 @@ struct LibraryTabView: View {
             }
         } else {
             List {
-                platformFilterBar
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-
-                Text(countTitle)
-                    .font(.footnote.weight(.medium))
-                    .foregroundColor(.secondary)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                    .listRowSeparator(.hidden)
+                VStack(alignment: .leading, spacing: 2) {
+                    platformFilterBar
+                    Text(countTitle)
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 4)
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
 
                 rows
             }
@@ -362,7 +363,7 @@ private struct PurchasedAppRow: View, Equatable {
 
     private var standardLayout: some View {
         HStack(spacing: 12) {
-            AppArtworkView(urlString: app.artworkUrl, size: 52)
+            AppArtworkView(urlString: app.artworkUrl, size: 56)
                 .equatable()
 
             VStack(alignment: .leading, spacing: 4) {
@@ -404,7 +405,7 @@ private struct PurchasedAppRow: View, Equatable {
     private var accessibilityLayout: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                AppArtworkView(urlString: app.artworkUrl, size: 50)
+                AppArtworkView(urlString: app.artworkUrl, size: 52)
                     .equatable()
                 Spacer()
                 AdaptiveRowDownloadButton(

@@ -548,29 +548,59 @@ struct AccountTabView: View {
     ) -> some View {
         HStack(spacing: 12) {
             SettingsIconBadge(systemName: icon, color: color)
-            if dynamicTypeSize.isAccessibilitySize, let value {
-                VStack(alignment: .leading, spacing: 2) {
+            if let value {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .foregroundColor(.primary)
+                        Text(value)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                } else if #available(iOS 16.0, *) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text(title)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            Text(value)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Text(value)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
                     Text(title)
                         .foregroundColor(.primary)
-                    Text(value)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-                Spacer(minLength: 4)
-            } else {
-                Text(title)
-                    .foregroundColor(.primary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.9)
-                    .layoutPriority(1)
-                Spacer(minLength: 8)
-                if let value {
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
                     Text(value)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+            } else {
+                Text(title)
+                    .foregroundColor(.primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
             }
         }
     }
@@ -825,9 +855,10 @@ struct DiagnosticsSettingsView: View {
                     )
                 }
 
-                AdaptiveKeyValueRow(
+                copyableRow(
                     title: L10n.tr("account.about.engine"),
-                    value: L10n.tr("account.about.engine_value")
+                    value: L10n.tr("account.about.engine_value"),
+                    canCopy: true
                 )
             } header: {
                 Text(L10n.tr("account.diagnostics.device_section"))
@@ -1046,12 +1077,39 @@ struct AboutView: View {
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "arrow.triangle.2.circlepath", color: .blue)
-                        Text(L10n.tr("about.update.check_action"))
-                            .foregroundColor(.primary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            .layoutPriority(1)
-                        Spacer(minLength: 8)
-                        updateCheckTrailingStatus
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("about.update.check_action"))
+                                    .foregroundColor(.primary)
+                                updateCheckTrailingStatus
+                            }
+                            Spacer(minLength: 4)
+                        } else if #available(iOS 16.0, *) {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) {
+                                    Text(L10n.tr("about.update.check_action"))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 8)
+                                    updateCheckTrailingStatus
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.tr("about.update.check_action"))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    updateCheckTrailingStatus
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        } else {
+                            Text(L10n.tr("about.update.check_action"))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            updateCheckTrailingStatus
+                        }
                     }
                 }
                 .disabled(updateChecker.status == .checking)
@@ -1065,32 +1123,41 @@ struct AboutView: View {
                 externalLinkRow(
                     title: L10n.tr("about.link.github_star"),
                     subtitle: "Kosthi/ipatool-rs",
-                    icon: "star.fill",
-                    color: Color(red: 0.95, green: 0.64, blue: 0.08),
+                    badge: SettingsIconBadge(
+                        assetName: "GitHubMark",
+                        color: Color(red: 0.14, green: 0.16, blue: 0.18),
+                        subtleDarkOutline: true
+                    ),
                     destination: AppLinks.githubRepo
                 )
 
                 externalLinkRow(
                     title: L10n.tr("about.link.telegram"),
                     subtitle: "@ipatool_rs",
-                    icon: "paperplane.fill",
-                    color: Color(red: 0.15, green: 0.65, blue: 0.90),
+                    badge: SettingsIconBadge(
+                        systemName: "paperplane.fill",
+                        color: Color(red: 0.15, green: 0.65, blue: 0.90)
+                    ),
                     destination: AppLinks.telegramGroup
                 )
 
                 externalLinkRow(
                     title: L10n.tr("about.link.issues"),
                     subtitle: nil,
-                    icon: "exclamationmark.bubble.fill",
-                    color: .orange,
+                    badge: SettingsIconBadge(
+                        systemName: "exclamationmark.bubble.fill",
+                        color: .orange
+                    ),
                     destination: AppLinks.githubIssues
                 )
 
                 externalLinkRow(
                     title: L10n.tr("about.link.releases"),
                     subtitle: nil,
-                    icon: "shippingbox.fill",
-                    color: .purple,
+                    badge: SettingsIconBadge(
+                        systemName: "shippingbox.fill",
+                        color: .purple
+                    ),
                     destination: AppLinks.githubReleases
                 )
             } header: {
@@ -1136,35 +1203,65 @@ struct AboutView: View {
     private func externalLinkRow(
         title: String,
         subtitle: String?,
-        icon: String,
-        color: Color,
+        badge: SettingsIconBadge,
         destination: URL
     ) -> some View {
         Link(destination: destination) {
             HStack(spacing: 12) {
-                SettingsIconBadge(systemName: icon, color: color)
-                if dynamicTypeSize.isAccessibilitySize, let subtitle {
-                    VStack(alignment: .leading, spacing: 2) {
+                badge
+                if let subtitle {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .foregroundColor(.primary)
+                            Text(subtitle)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                    } else if #available(iOS 16.0, *) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text(title)
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 8)
+                                Text(subtitle)
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(title)
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text(subtitle)
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
                         Text(title)
                             .foregroundColor(.primary)
-                        Text(subtitle)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                } else {
-                    Text(title)
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Spacer(minLength: 8)
-                    if let subtitle {
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
                         Text(subtitle)
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
+                } else {
+                    Text(title)
+                        .foregroundColor(.primary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
                 }
                 Image(systemName: "arrow.up.right")
                     .font(.caption.weight(.semibold))
