@@ -150,8 +150,8 @@ APP_DESCRIPTION_ZH = (
 
 # Keep in sync with `ios/project.yml` and `ios/Resources/en.lproj/InfoPlist.strings` (`NSLocalNetworkUsageDescription`).
 LOCAL_NETWORK_USAGE_DESCRIPTION = (
-    "Used only as an offline fallback on iOS 15–16 to resolve the on-device "
-    "loopback OTA server."
+    "Used for Wi-Fi transfer on your local network and as an offline "
+    "fallback on iOS 15–16 to resolve the on-device loopback OTA server."
 )
 
 # Backwards-compatible alias for any external scripts/tests importing APP_DESCRIPTION.

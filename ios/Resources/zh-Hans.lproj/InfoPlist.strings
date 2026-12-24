@@ -1,1 +1,1 @@
-"NSLocalNetworkUsageDescription" = "仅在 iOS 15–16 纯离线安装兜底时用于解析本机回环 OTA 服务。";
+"NSLocalNetworkUsageDescription" = "用于在本地网络进行 Wi-Fi 传输，以及在 iOS 15–16 纯离线安装兜底时解析本机回环 OTA 服务。";
