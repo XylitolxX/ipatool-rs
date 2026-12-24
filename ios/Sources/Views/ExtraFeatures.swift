@@ -284,7 +284,7 @@ struct PackageDetailView: View {
                     Label(T("导出 / 分享 IPA", "Export / Share IPA"), systemImage: "square.and.arrow.up")
                 }
             }
-            Section(T("包内文件列表", "Contents")) {
+            Section(header: Text(T("包内文件列表", "Contents"))) {
                 ForEach(filtered.prefix(2000)) { entry in
                     HStack {
                         Text(entry.name)
@@ -522,7 +522,7 @@ struct TestFlightView: View {
                     Label(T("打开 TestFlight", "Open TestFlight"), systemImage: "paperplane.fill")
                 }
             }
-            Section(T("邀请链接", "Invite link")) {
+            Section(header: Text(T("邀请链接", "Invite link"))) {
                 TextField("https://testflight.apple.com/join/…", text: $inviteLink)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
@@ -670,7 +670,7 @@ struct DiscoverView: View {
                     Label(T("全部榜单", "Full chart"), systemImage: "list.number")
                 }
             }
-            Section(T("分类榜单", "Categories")) {
+            Section(header: Text(T("分类榜单", "Categories"))) {
                 ForEach(genres, id: \.id) { genre in
                     NavigationLink {
                         ChartListView(title: T(genre.zh, genre.en), kind: kind, genreId: genre.id)
