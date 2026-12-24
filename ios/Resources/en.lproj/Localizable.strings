@@ -342,3 +342,5 @@
 "search.chart.view" = "View";
 "account.accounts.switch_title" = "Switch Account";
 "account.signed_in.storefront_region_value" = "Store region: %@";
+"search.avatar.switch_account" = "Switch Account";
+"search.avatar.account_settings" = "Account & Settings";

@@ -342,3 +342,5 @@
 "search.chart.view" = "查看";
 "account.accounts.switch_title" = "切换其他账号";
 "account.signed_in.storefront_region_value" = "商店地区：%@";
+"search.avatar.switch_account" = "切换账号";
+"search.avatar.account_settings" = "账号与设置";

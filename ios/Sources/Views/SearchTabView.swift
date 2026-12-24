@@ -47,13 +47,35 @@ struct SearchTabView: View {
                 .navigationBarTitleDisplayMode(.large)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        Button {
-                            store.selectedTab = .account
+                        Menu {
+                            if !store.accounts.isEmpty {
+                                Section(L10n.tr("search.avatar.switch_account")) {
+                                    ForEach(store.accounts, id: \.id) { item in
+                                        Button {
+                                            store.switchAccount(id: item.id)
+                                        } label: {
+                                            Label(
+                                                item.email,
+                                                systemImage: item.id == store.account?.id
+                                                    ? "checkmark.circle.fill"
+                                                    : "person.crop.circle"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Button {
+                                store.selectedTab = .account
+                            } label: {
+                                Label(
+                                    L10n.tr("search.avatar.account_settings"),
+                                    systemImage: "person.crop.circle"
+                                )
+                            }
                         } label: {
                             headerAvatarView
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.tr("tab.account"))
+                        .accessibilityLabel(L10n.tr("search.avatar.account_settings"))
                     }
                 }
                 .onAppear { reloadHeaderAvatar() }
