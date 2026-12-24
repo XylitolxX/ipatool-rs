@@ -803,6 +803,11 @@ final class ArtworkImageCache: @unchecked Sendable {
             return hit
         }
         guard let url = URL(string: urlString) else { return nil }
+        if url.isFileURL {
+            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+            memoryCache.setObject(image, forKey: urlString as NSString)
+            return image
+        }
         return await coordinator.fetch(urlString: urlString, url: url, cache: memoryCache)
     }
 }

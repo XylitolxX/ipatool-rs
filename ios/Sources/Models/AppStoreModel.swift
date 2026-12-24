@@ -1364,8 +1364,17 @@ final class AppStoreModel: ObservableObject {
         guard !missingIds.isEmpty else { return }
         let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
             .lowercased()
+        let localRecords = downloads.completedDownloads
         Task { [weak self] in
             var found: [Int64: String] = [:]
+            for id in missingIds {
+                if let cached = LocalPackageIcon.cachedIconUrl(appId: id) {
+                    found[id] = cached
+                } else if let record = localRecords.first(where: { $0.appId == id }),
+                          let local = LocalPackageIcon.extractIcon(appId: id, ipaPath: record.filePath) {
+                    found[id] = local
+                }
+            }
             let cacheKey = "purchasedArtworkCache.v1"
             if let cached = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] {
                 for id in missingIds {
@@ -1455,9 +1464,25 @@ final class AppStoreModel: ObservableObject {
 
     /// Resolve one app's artwork on demand (detail page), updating the
     /// purchased list and cache so the icon sticks.
+    /// Icon from a locally downloaded package for this app, if any.
+    func localPackageArtwork(id: Int64) -> String? {
+        if let cached = LocalPackageIcon.cachedIconUrl(appId: id) { return cached }
+        guard let record = downloads.completedDownloads.first(where: { $0.appId == id }) else { return nil }
+        return LocalPackageIcon.extractIcon(appId: id, ipaPath: record.filePath)
+    }
+
     func resolvePurchasedArtwork(id: Int64) async -> String? {
         if let existing = purchasedApps.first(where: { $0.id == id })?.artworkUrl,
            !existing.isEmpty { return existing }
+        if let local = localPackageArtwork(id: id) {
+            purchasedApps = purchasedApps.map { app in
+                guard app.id == id, (app.artworkUrl ?? "").isEmpty else { return app }
+                var copy = app
+                copy.artworkUrl = local
+                return copy
+            }
+            return local
+        }
         let cacheKey = "purchasedArtworkCache.v1"
         if let cached = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String],
            let url = cached[String(id)] { return url }
@@ -1829,6 +1854,14 @@ final class AppStoreModel: ObservableObject {
                 downloadsRefreshSeq &+= 1
                 downloads.removeActiveTask(id: taskId)
                 downloads.upsertCompletedRecord(record)
+                if let local = LocalPackageIcon.extractIcon(appId: record.appId, ipaPath: record.filePath) {
+                    purchasedApps = purchasedApps.map { app in
+                        guard app.id == record.appId, (app.artworkUrl ?? "").isEmpty else { return app }
+                        var copy = app
+                        copy.artworkUrl = local
+                        return copy
+                    }
+                }
                 persistActiveDownloadsNow()
                 reconcileCompletedDownloadsInBackground()
                 refreshCacheBytesInBackground()
