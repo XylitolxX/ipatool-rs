@@ -125,11 +125,30 @@ pub struct ListPurchasesOutput {
 ///
 /// Overlaps both unsigned DAAP `/login` requests with SAP session establishment,
 /// then fetches both storefronts' `/update` and `/items` streams concurrently.
+///
+/// The DAAP catalog omits some historical / delisted purchases, so the result is
+/// unioned with Apple's Commerce Purchase History (`/commerce/account/purchases`,
+/// year by year back to 2008). Either source failing degrades to the other one
+/// instead of failing the whole list; only if both fail is the DAAP error returned
+/// (preserving the existing token-expired / re-login behaviour).
 pub async fn list_all_purchases(
     client: &AppleClient,
     account: &Account,
 ) -> Result<Vec<PurchasedApp>, ClientError> {
-    list_all_purchases_at(client, account, PURCHASE_DAAP_BASE_URL, None).await
+    let (daap, commerce) = tokio::join!(
+        list_all_purchases_at(client, account, PURCHASE_DAAP_BASE_URL, None),
+        list_commerce_purchase_history(client, account),
+    );
+    match (daap, commerce) {
+        (Ok(daap_apps), Ok(commerce_apps)) => Ok(finalize_purchased_apps(daap_apps, commerce_apps)),
+        (Ok(daap_apps), Err(_)) => Ok(daap_apps),
+        (Err(_), Ok(commerce_apps)) if !commerce_apps.is_empty() => {
+            let mut apps = merge_purchased_apps(commerce_apps);
+            sort_purchased_apps_by_date(&mut apps);
+            Ok(apps)
+        }
+        (Err(e), _) => Err(e),
+    }
 }
 
 async fn list_all_purchases_at(
@@ -734,6 +753,13 @@ fn merge_purchased_apps(apps: Vec<PurchasedApp>) -> Vec<PurchasedApp> {
             if existing.bundle_id.is_empty() && !app.bundle_id.is_empty() {
                 existing.bundle_id = app.bundle_id;
             }
+            // Commerce-history rows carry a real display name even when the DAAP
+            // row fell back to `App <id>` (or vice versa); keep whichever is real.
+            let existing_is_placeholder =
+                existing.name.is_empty() || existing.name == format!("App {}", existing.id);
+            if existing_is_placeholder && !app.name.is_empty() {
+                existing.name = app.name;
+            }
             if existing.version.is_none() && app.version.is_some() {
                 existing.version = app.version;
             }
@@ -869,6 +895,412 @@ fn format_http_date(dt: OffsetDateTime) -> String {
         utc.minute(),
         utc.second()
     )
+}
+
+// ---------------------------------------------------------------------------
+// Commerce Purchase History (`/commerce/account/purchases`)
+//
+// Apple's JSON:API purchase-history endpoint lists every invoice on the
+// account, including delisted / hidden apps that the DAAP catalog above no
+// longer returns. It is queried one calendar year at a time
+// (`range=<year>-all`, paginated with `page=N` until `is-complete`), back to
+// the App Store's first year. Authentication reuses the existing session:
+// `X-Dsid` + `X-Token` headers plus the client's persistent cookie jar
+// (which carries `itspod` and absorbs the 302 pod handshake cookies via
+// reqwest's redirect following).
+// ---------------------------------------------------------------------------
+
+const COMMERCE_FIRST_YEAR: i32 = 2008;
+const COMMERCE_YEAR_CONCURRENCY: usize = 6;
+const COMMERCE_MAX_PAGES_PER_YEAR: u32 = 1000;
+const COMMERCE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn commerce_host(account: &Account) -> String {
+    match account.pod.as_deref().map(str::trim).filter(|p| {
+        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        Some(pod) => format!("p{pod}-buy.itunes.apple.com"),
+        None => "buy.itunes.apple.com".to_string(),
+    }
+}
+
+fn commerce_url(host: &str, year: i32, page: Option<u32>) -> String {
+    let mut url = format!(
+        "https://{host}/commerce/account/purchases?isDeepLink=false&isJsonApiFormat=true"
+    );
+    if let Some(page) = page.filter(|p| *p > 0) {
+        url.push_str(&format!("&page={page}"));
+    }
+    url.push_str(&format!("&range={year}-all"));
+    url
+}
+
+/// Fetches the account's full Commerce Purchase History, newest year first.
+///
+/// The most recent year's first page runs alone so the pod/cookie handshake
+/// settles before the remaining years fan out in small concurrent batches.
+/// Individual year failures are tolerated as long as at least one year
+/// succeeds; an error is returned only when every year fails.
+async fn list_commerce_purchase_history(
+    client: &AppleClient,
+    account: &Account,
+) -> Result<Vec<PurchasedApp>, ClientError> {
+    let current_year = OffsetDateTime::now_utc().year();
+    list_commerce_purchase_history_at(client, account, &commerce_host(account), current_year).await
+}
+
+async fn list_commerce_purchase_history_at(
+    client: &AppleClient,
+    account: &Account,
+    host: &str,
+    current_year: i32,
+) -> Result<Vec<PurchasedApp>, ClientError> {
+    let years: Vec<i32> = (COMMERCE_FIRST_YEAR..=current_year).rev().collect();
+    let Some((&first_year, rest_years)) = years.split_first() else {
+        return Ok(Vec::new());
+    };
+
+    let mut seen_order_ids = std::collections::HashSet::new();
+    let (mut apps, first_complete, first_new) =
+        fetch_commerce_page(client, account, host, first_year, None, &mut seen_order_ids).await?;
+    let mut any_success = true;
+    let mut last_error: Option<ClientError> = None;
+
+    // Remaining pages of the first year, then every older year.
+    let mut work: Vec<CommerceYearWork> = Vec::new();
+    if !first_complete && first_new > 0 {
+        work.push(CommerceYearWork::RemainingPages {
+            year: first_year,
+            seen_order_ids,
+        });
+    }
+    work.extend(rest_years.iter().map(|&year| CommerceYearWork::FullYear(year)));
+
+    for batch in work.chunks(COMMERCE_YEAR_CONCURRENCY) {
+        let futures: Vec<_> = batch
+            .iter()
+            .map(|item| fetch_commerce_year_work(client, account, host, item))
+            .collect();
+        for result in futures_util::future::join_all(futures).await {
+            match result {
+                Ok(year_apps) => {
+                    any_success = true;
+                    apps.extend(year_apps);
+                }
+                Err(e) => last_error = Some(e),
+            }
+        }
+    }
+
+    if !any_success {
+        return Err(last_error.unwrap_or_else(|| {
+            ClientError::UnexpectedResponse("commerce purchase history unavailable".into())
+        }));
+    }
+    Ok(apps)
+}
+
+enum CommerceYearWork {
+    FullYear(i32),
+    RemainingPages {
+        year: i32,
+        seen_order_ids: std::collections::HashSet<String>,
+    },
+}
+
+async fn fetch_commerce_year_work(
+    client: &AppleClient,
+    account: &Account,
+    host: &str,
+    work: &CommerceYearWork,
+) -> Result<Vec<PurchasedApp>, ClientError> {
+    match work {
+        CommerceYearWork::FullYear(year) => {
+            let mut seen = std::collections::HashSet::new();
+            let (mut apps, complete, new) =
+                fetch_commerce_page(client, account, host, *year, None, &mut seen).await?;
+            if !complete && new > 0 {
+                apps.extend(
+                    fetch_commerce_remaining_pages(client, account, host, *year, seen).await?,
+                );
+            }
+            Ok(apps)
+        }
+        CommerceYearWork::RemainingPages {
+            year,
+            seen_order_ids,
+        } => {
+            fetch_commerce_remaining_pages(
+                client,
+                account,
+                host,
+                *year,
+                seen_order_ids.clone(),
+            )
+            .await
+        }
+    }
+}
+
+async fn fetch_commerce_remaining_pages(
+    client: &AppleClient,
+    account: &Account,
+    host: &str,
+    year: i32,
+    mut seen_order_ids: std::collections::HashSet<String>,
+) -> Result<Vec<PurchasedApp>, ClientError> {
+    let mut apps = Vec::new();
+    for page in 2..=COMMERCE_MAX_PAGES_PER_YEAR {
+        let (page_apps, complete, new) =
+            fetch_commerce_page(client, account, host, year, Some(page), &mut seen_order_ids)
+                .await?;
+        apps.extend(page_apps);
+        if complete || new == 0 {
+            break;
+        }
+    }
+    Ok(apps)
+}
+
+/// One commerce page with bounded retries on 429 / 5xx. Returns the parsed
+/// apps plus `(is_complete, new_invoice_count)` for pagination decisions.
+async fn fetch_commerce_page(
+    client: &AppleClient,
+    account: &Account,
+    host: &str,
+    year: i32,
+    page: Option<u32>,
+    seen_order_ids: &mut std::collections::HashSet<String>,
+) -> Result<(Vec<PurchasedApp>, bool, usize), ClientError> {
+    let url = commerce_url(host, year, page);
+    let mut attempt = 0u32;
+    let body = loop {
+        attempt += 1;
+        let resp = client
+            .http()
+            .get(&url)
+            .timeout(COMMERCE_REQUEST_TIMEOUT)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "en-us")
+            .header("X-Dsid", &account.directory_services_id)
+            .header("X-Apple-Store-Front", &account.store_front)
+            .header("X-Token", &account.password_token)
+            .send()
+            .await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(ClientError::Store(StoreError::PasswordTokenExpired));
+        }
+        if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
+            && attempt < 3
+        {
+            let backoff = if attempt == 1 {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_millis(1500)
+            };
+            tokio::time::sleep(backoff).await;
+            continue;
+        }
+        if status != reqwest::StatusCode::OK {
+            return Err(ClientError::UnexpectedResponse(format!(
+                "commerce purchase history request returned HTTP {status}"
+            )));
+        }
+        break resp.bytes().await?;
+    };
+    parse_commerce_page(&body, seen_order_ids)
+}
+
+fn commerce_str(value: Option<&serde_json::Value>) -> String {
+    match value {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Platforms implied by a commerce item `kind`. Commerce rows have no device
+/// mask, so an iOS app is listed for both iPhone and iPad (matching how the
+/// DAAP rows for universal apps behave) instead of disappearing behind the
+/// platform filter; DAAP metadata wins on merge when both sources know it.
+fn commerce_platforms(kind: &str) -> Option<Vec<Platform>> {
+    let normalized = kind.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let is_app = matches!(
+        normalized.as_str(),
+        "ios app" | "ipad app" | "mac app" | "apple tv app" | "tvos app" | "universal app"
+            | "app"
+    ) || normalized.ends_with(" app");
+    if !is_app {
+        return None;
+    }
+    Some(if normalized.contains("mac") {
+        vec![Platform::MacOS]
+    } else if normalized.contains("tv") {
+        vec![Platform::AppleTV]
+    } else if normalized.contains("ipad") && !normalized.contains("ios") {
+        vec![Platform::IPad]
+    } else {
+        vec![Platform::IPhone, Platform::IPad]
+    })
+}
+
+/// Parses one JSON:API commerce page:
+/// `data.attributes.{is-complete,purchases[]}` where each purchase is an
+/// invoice (`order-id`, `invoice-date`, `items[]`) and each item carries
+/// `kind`, `item-id`, `item-name`/`item-title`, `purchase-date`.
+/// Duplicate invoices (same `order-id`, seen on an earlier page) are skipped.
+fn parse_commerce_page(
+    data: &[u8],
+    seen_order_ids: &mut std::collections::HashSet<String>,
+) -> Result<(Vec<PurchasedApp>, bool, usize), ClientError> {
+    let root: serde_json::Value = serde_json::from_slice(data).map_err(|e| {
+        ClientError::UnexpectedResponse(format!("commerce purchase history JSON: {e}"))
+    })?;
+    let attributes = root
+        .get("data")
+        .and_then(|d| d.get("attributes"))
+        .ok_or_else(|| {
+            ClientError::UnexpectedResponse(
+                "commerce purchase history response missing data.attributes".into(),
+            )
+        })?;
+    let is_complete = attributes
+        .get("is-complete")
+        .or_else(|| attributes.get("isComplete"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let purchases = attributes
+        .get("purchases")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut apps = Vec::new();
+    let mut new_invoices = 0usize;
+    for invoice in &purchases {
+        let order_id = commerce_str(invoice.get("order-id").or_else(|| invoice.get("orderId")));
+        if !order_id.is_empty() && !seen_order_ids.insert(order_id) {
+            continue;
+        }
+        new_invoices += 1;
+        let invoice_date =
+            commerce_str(invoice.get("invoice-date").or_else(|| invoice.get("invoiceDate")));
+        let Some(items) = invoice.get("items").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            let kind = commerce_str(item.get("kind"));
+            let Some(platforms) = commerce_platforms(&kind) else {
+                continue;
+            };
+            let raw_id = commerce_str(item.get("item-id").or_else(|| item.get("itemId")));
+            let Ok(id) = raw_id.parse::<i64>() else {
+                continue;
+            };
+            if id <= 0 {
+                continue;
+            }
+            let mut name = commerce_str(item.get("item-name").or_else(|| item.get("itemName")));
+            if name.is_empty() {
+                name = commerce_str(item.get("item-title").or_else(|| item.get("itemTitle")));
+            }
+            if name.is_empty() {
+                name = format!("App {id}");
+            }
+            let item_date =
+                commerce_str(item.get("purchase-date").or_else(|| item.get("purchaseDate")));
+            let purchase_date_unix =
+                parse_commerce_date(if item_date.is_empty() { &invoice_date } else { &item_date });
+            let purchase_date = purchase_date_unix
+                .and_then(|ts| OffsetDateTime::from_unix_timestamp(ts).ok())
+                .map(format_iso8601_utc);
+            apps.push(PurchasedApp {
+                id,
+                // Commerce rows carry no bundle ID; DAAP merge fills it in
+                // when known, and download-by-id flows do not need it.
+                bundle_id: String::new(),
+                name,
+                version: None,
+                artwork_url: None,
+                purchase_date,
+                purchase_date_unix,
+                platforms,
+            });
+        }
+    }
+    Ok((apps, is_complete, new_invoices))
+}
+
+/// Parses the date shapes Apple emits in commerce history: epoch seconds or
+/// milliseconds, RFC 3339, `YYYY-MM-DD…`, CJK `YYYY年M月D日`, and English
+/// `Nov 19, 2026` / `19 Nov 2026`. Returns UTC epoch seconds.
+fn parse_commerce_date(raw: &str) -> Option<i64> {
+    let text = raw
+        .replace(['\u{00a0}', '\u{202f}'], " ")
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(number) = text.parse::<f64>() {
+        if number > 0.0 {
+            let seconds = if number > 10_000_000_000.0 {
+                number / 1000.0
+            } else {
+                number
+            };
+            return Some(seconds as i64);
+        }
+        return None;
+    }
+    if let Ok(dt) = OffsetDateTime::parse(&text, &time::format_description::well_known::Rfc3339) {
+        return Some(dt.unix_timestamp());
+    }
+    // Numeric Y/M/D in any of `2026-11-19`, `2026/11/19`, `2026年11月19日`.
+    let numbers: Vec<i64> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    if numbers.len() >= 3 && (2000..=2100).contains(&numbers[0]) {
+        return civil_to_unix(numbers[0], numbers[1], numbers[2]);
+    }
+    // English month names, either order.
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let lower = text.to_ascii_lowercase();
+    let month = MONTHS
+        .iter()
+        .position(|m| lower.contains(m))
+        .map(|idx| idx as i64 + 1)?;
+    // Remaining numbers are day and year in some order; the year is the
+    // four-digit one.
+    let year = numbers.iter().copied().find(|n| (2000..=2100).contains(n))?;
+    let day = numbers
+        .iter()
+        .copied()
+        .find(|n| *n != year && (1..=31).contains(n))?;
+    civil_to_unix(year, month, day)
+}
+
+fn civil_to_unix(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(2000..=2100).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's days-from-civil algorithm.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (month + 9).rem_euclid(12);
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400)
 }
 
 #[cfg(test)]
@@ -1252,5 +1684,125 @@ mod tests {
         assert_eq!(apps[1].id, 9001);
         assert_eq!(apps[1].name, "Delisted Gem");
         assert_eq!(apps[1].platforms, vec![Platform::IPhone, Platform::IPad]);
+    }
+
+    #[test]
+    fn parses_commerce_page_filters_non_apps_and_dedupes_invoices() {
+        let page = br#"{
+            "data": {"attributes": {
+                "is-complete": false,
+                "purchases": [
+                    {"order-id": "M123", "invoice-date": "Nov 19, 2026", "items": [
+                        {"kind": "iOS App", "item-id": 111, "item-name": "Nocta"},
+                        {"kind": "Song", "item-id": 222, "item-name": "A Song"},
+                        {"kind": "Mac App", "item-id": "333", "item-title": "Mac Tool",
+                         "purchase-date": "2020-01-02T03:04:05Z"}
+                    ]},
+                    {"order-id": "M124", "invoice-date": "2019年5月6日", "items": [
+                        {"kind": "Apple TV App", "item-id": 444, "item-name": "TV Thing"}
+                    ]}
+                ]
+            }}
+        }"#;
+        let mut seen = std::collections::HashSet::new();
+        let (apps, complete, new) = parse_commerce_page(page, &mut seen).unwrap();
+        assert!(!complete);
+        assert_eq!(new, 2);
+        let ids: Vec<i64> = apps.iter().map(|a| a.id).collect();
+        assert_eq!(ids, vec![111, 333, 444]);
+        assert_eq!(apps[0].name, "Nocta");
+        assert_eq!(apps[0].platforms, vec![Platform::IPhone, Platform::IPad]);
+        assert_eq!(apps[0].purchase_date.as_deref(), Some("2026-11-19T00:00:00Z"));
+        assert_eq!(apps[1].platforms, vec![Platform::MacOS]);
+        assert_eq!(apps[1].purchase_date.as_deref(), Some("2020-01-02T03:04:05Z"));
+        assert_eq!(apps[2].platforms, vec![Platform::AppleTV]);
+        assert_eq!(apps[2].purchase_date.as_deref(), Some("2019-05-06T00:00:00Z"));
+
+        // Same page again: every invoice is a duplicate, nothing new.
+        let (apps2, _, new2) = parse_commerce_page(page, &mut seen).unwrap();
+        assert!(apps2.is_empty());
+        assert_eq!(new2, 0);
+
+        // Malformed envelope is an error the caller can degrade on.
+        assert!(parse_commerce_page(b"{}", &mut seen).is_err());
+        assert!(parse_commerce_page(b"not json", &mut seen).is_err());
+    }
+
+    #[test]
+    fn parses_commerce_date_shapes() {
+        assert_eq!(parse_commerce_date("1700000000"), Some(1_700_000_000));
+        assert_eq!(parse_commerce_date("1700000000000"), Some(1_700_000_000));
+        assert_eq!(
+            parse_commerce_date("2023-11-14T22:13:20Z"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(parse_commerce_date("2023-11-14"), Some(1_699_920_000));
+        assert_eq!(parse_commerce_date("Nov 14, 2023"), Some(1_699_920_000));
+        assert_eq!(parse_commerce_date("14 Nov 2023"), Some(1_699_920_000));
+        assert_eq!(parse_commerce_date("2023年11月14日"), Some(1_699_920_000));
+        assert_eq!(parse_commerce_date(""), None);
+        assert_eq!(parse_commerce_date("garbage"), None);
+    }
+
+    #[test]
+    fn commerce_rows_fill_daap_gaps_and_survive_merge() {
+        let daap = vec![PurchasedApp {
+            id: 111,
+            bundle_id: "com.example.nocta".into(),
+            name: "App 111".into(),
+            version: Some("1.0.4".into()),
+            artwork_url: None,
+            purchase_date: None,
+            purchase_date_unix: None,
+            platforms: vec![Platform::IPhone],
+        }];
+        let commerce = vec![
+            PurchasedApp {
+                id: 111,
+                bundle_id: String::new(),
+                name: "Nocta".into(),
+                version: None,
+                artwork_url: None,
+                purchase_date: Some("2026-11-19T00:00:00Z".into()),
+                purchase_date_unix: Some(1_795_046_400),
+                platforms: vec![Platform::IPhone, Platform::IPad],
+            },
+            PurchasedApp {
+                id: 999,
+                bundle_id: String::new(),
+                name: "Long Delisted".into(),
+                version: None,
+                artwork_url: None,
+                purchase_date: Some("2012-03-04T00:00:00Z".into()),
+                purchase_date_unix: Some(1_330_819_200),
+                platforms: vec![Platform::IPhone, Platform::IPad],
+            },
+        ];
+        let merged = finalize_purchased_apps(daap, commerce);
+        assert_eq!(merged.len(), 2);
+        // Newest first; DAAP bundle/version kept, commerce name/date filled in.
+        assert_eq!(merged[0].id, 111);
+        assert_eq!(merged[0].name, "Nocta");
+        assert_eq!(merged[0].bundle_id, "com.example.nocta");
+        assert_eq!(merged[0].version.as_deref(), Some("1.0.4"));
+        assert_eq!(merged[0].purchase_date_unix, Some(1_795_046_400));
+        assert_eq!(merged[1].id, 999);
+        // Commerce-only delisted app is findable under the iPhone filter.
+        let filtered =
+            filter_and_paginate_purchases(&merged, Some(Platform::IPhone), Some("delisted"), 1, None);
+        assert_eq!(filtered.total_count, 1);
+        assert_eq!(filtered.apps[0].id, 999);
+    }
+
+    #[test]
+    fn builds_commerce_urls_and_hosts() {
+        assert_eq!(
+            commerce_url("buy.itunes.apple.com", 2026, None),
+            "https://buy.itunes.apple.com/commerce/account/purchases?isDeepLink=false&isJsonApiFormat=true&range=2026-all"
+        );
+        assert_eq!(
+            commerce_url("p35-buy.itunes.apple.com", 2015, Some(3)),
+            "https://p35-buy.itunes.apple.com/commerce/account/purchases?isDeepLink=false&isJsonApiFormat=true&page=3&range=2015-all"
+        );
     }
 }
