@@ -42,71 +42,103 @@ struct SearchTabView: View {
 
     var body: some View {
         AdaptiveNavigationContainer {
-            searchMainContent
-                .navigationTitle(L10n.tr("search.nav_title"))
-                .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Menu {
-                            if !store.accounts.isEmpty {
-                                Section(L10n.tr("search.avatar.switch_account")) {
-                                    ForEach(store.accounts, id: \.id) { item in
-                                        Button {
-                                            store.switchAccount(id: item.id)
-                                        } label: {
-                                            Label(
-                                                item.email,
-                                                systemImage: item.id == store.account?.id
-                                                    ? "checkmark.circle.fill"
-                                                    : "person.crop.circle"
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+            VStack(spacing: 12) {
+                headerRow
+                searchField
+                searchMainContent
+            }
+            .padding(.top, 8)
+            .background(Color(UIColor.systemGroupedBackground))
+            .navigationBarHidden(true)
+            .onAppear { reloadHeaderAvatar() }
+            .onChange(of: store.account?.id) { _ in reloadHeaderAvatar() }
+            .sheet(isPresented: $showStorefrontPicker) {
+                StorefrontPickerSheet(
+                    selectedCountry: $store.selectedCountry,
+                    storefronts: store.storefronts
+                )
+            }
+            .onChange(of: store.selectedCountry) { _ in
+                loadCharts()
+                if hasSearched && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    results = []
+                    performSearch()
+                } else {
+                    searchTask?.cancel()
+                    isSearching = false
+                    errorMessage = nil
+                    results = []
+                }
+            }
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(alignment: .center) {
+            Text(L10n.tr("search.nav_title"))
+                .font(.system(size: 34, weight: .bold))
+                .foregroundColor(.primary)
+            Spacer()
+            Menu {
+                if !store.accounts.isEmpty {
+                    Section(L10n.tr("search.avatar.switch_account")) {
+                        ForEach(store.accounts, id: \.id) { item in
                             Button {
-                                store.selectedTab = .account
+                                store.switchAccount(id: item.id)
                             } label: {
                                 Label(
-                                    L10n.tr("search.avatar.account_settings"),
-                                    systemImage: "person.crop.circle"
+                                    item.email,
+                                    systemImage: item.id == store.account?.id
+                                        ? "checkmark.circle.fill"
+                                        : "person.crop.circle"
                                 )
                             }
-                        } label: {
-                            headerAvatarView
                         }
-                        .accessibilityLabel(L10n.tr("search.avatar.account_settings"))
                     }
                 }
-                .onAppear { reloadHeaderAvatar() }
-                .onChange(of: store.account?.id) { _ in reloadHeaderAvatar() }
-                .searchable(
-                    text: $query,
-                    placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: L10n.tr("search.prompt")
-                )
-                .onSubmit(of: .search) {
-                    performSearch()
-                }
-                .sheet(isPresented: $showStorefrontPicker) {
-                    StorefrontPickerSheet(
-                        selectedCountry: $store.selectedCountry,
-                        storefronts: store.storefronts
+                Button {
+                    store.selectedTab = .account
+                } label: {
+                    Label(
+                        L10n.tr("search.avatar.account_settings"),
+                        systemImage: "person.crop.circle"
                     )
                 }
-                .onChange(of: store.selectedCountry) { _ in
-                    loadCharts()
-                    if hasSearched && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        results = []
-                        performSearch()
-                    } else {
-                        searchTask?.cancel()
-                        isSearching = false
-                        errorMessage = nil
-                        results = []
-                    }
-                }
+            } label: {
+                headerAvatarView
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr("search.avatar.account_settings"))
         }
+        .padding(.horizontal, 16)
+        .frame(height: 42)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(.secondary)
+            TextField(L10n.tr("search.prompt"), text: $query)
+                .submitLabel(.search)
+                .onSubmit { performSearch() }
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    results = []
+                    hasSearched = false
+                    errorMessage = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .background(Color(UIColor.systemGray5), in: Capsule())
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder
@@ -292,7 +324,7 @@ struct SearchTabView: View {
 
     private var homeContent: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 selectorCapsules
 
                 if !recentTerms.isEmpty {
@@ -306,7 +338,7 @@ struct SearchTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
+            .padding(.top, 2)
             .padding(.bottom, 16)
         }
         .background(Color(UIColor.systemGroupedBackground))
@@ -449,11 +481,11 @@ struct SearchTabView: View {
         systemImage: String,
         color: Color
     ) -> some View {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Image(systemName: systemImage)
                     .font(.title2.weight(.semibold))
                     .foregroundColor(color)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
                     .background(
                         colorScheme == .dark
                             ? Color(UIColor.systemGray5) // #2C2C2E icon square
@@ -470,8 +502,8 @@ struct SearchTabView: View {
                     .lineLimit(1)
                     .multilineTextAlignment(.leading)
             }
-            .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
-            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
+            .padding(12)
             .background(
                 colorScheme == .dark ? Color.black.opacity(0.22) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -571,7 +603,7 @@ struct SearchTabView: View {
                     .foregroundColor(crownColor(rank: rank))
                     .frame(width: 24)
 
-                AppArtworkView(urlString: app.artworkUrl, size: 60)
+                AppArtworkView(urlString: app.artworkUrl, size: 56)
                     .equatable()
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -594,7 +626,7 @@ struct SearchTabView: View {
                     .padding(.vertical, 6)
                     .background(Color(UIColor.systemGray5), in: Capsule())
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -652,6 +684,7 @@ struct SearchTabView: View {
                 .scaledToFill()
                 .frame(width: 38, height: 38)
                 .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
         } else if let initial = store.account?.name
             .trimmingCharacters(in: .whitespacesAndNewlines).first {
             Text(String(initial).uppercased())
@@ -829,7 +862,7 @@ private struct SearchAppRow: View, Equatable {
     }
 
     private var accessibilityLayout: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 AppArtworkView(urlString: app.artworkUrl, size: 52)
                     .equatable()
