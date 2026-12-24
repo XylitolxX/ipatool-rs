@@ -18,6 +18,7 @@ struct AppDetailView: View {
     @State private var isClaimingLicense: Bool = false
     @State private var versionError: String?
     @State private var showFullDescription: Bool = false
+    @State private var resolvedArtworkUrl: String?
 
     init(app: FfiApp) {
         self.baseApp = app
@@ -102,19 +103,24 @@ struct AppDetailView: View {
         .onChange(of: store.account?.id) { _ in
             resetVersionState()
         }
+        .task {
+            if (app.artworkUrl ?? "").isEmpty {
+                resolvedArtworkUrl = await store.resolvePurchasedArtwork(id: app.id)
+            }
+        }
     }
 
     private var headerCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 12) {
-                    AppArtworkView(urlString: app.artworkUrl, size: 78)
+                    AppArtworkView(urlString: resolvedArtworkUrl ?? app.artworkUrl, size: 78)
                         .equatable()
                     headerMetadataColumn
                 }
             } else {
                 HStack(alignment: .top, spacing: 14) {
-                    AppArtworkView(urlString: app.artworkUrl, size: 84)
+                    AppArtworkView(urlString: resolvedArtworkUrl ?? app.artworkUrl, size: 84)
                         .equatable()
                     headerMetadataColumn
                 }

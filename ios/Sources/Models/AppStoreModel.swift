@@ -1351,15 +1351,18 @@ final class AppStoreModel: ObservableObject {
         }
     }
 
-    /// Commerce full-history rows carry no artwork, so backfill icons for entries
-    /// missing one via the public iTunes Lookup API (batched by app id).
-    /// Delisted apps simply won't be in the lookup results and keep the placeholder.
+    /// Commerce full-history rows carry no artwork (the commerce payload has
+    /// no icon field at all), so backfill icons from public catalogs:
+    /// iTunes Lookup across storefronts (an app delisted in the account
+    /// region may still be listed elsewhere), then MZStorePlatform and the
+    /// App Store catalog API for whatever is left. Truly delisted apps keep
+    /// the placeholder until a download provides the package icon.
     private func backfillPurchasedArtwork(seq: UInt64) {
         let missingIds = purchasedApps
             .filter { ($0.artworkUrl ?? "").isEmpty }
             .map { $0.id }
         guard !missingIds.isEmpty else { return }
-        let country = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
+        let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
             .lowercased()
         Task { [weak self] in
             var found: [Int64: String] = [:]
@@ -1369,21 +1372,33 @@ final class AppStoreModel: ObservableObject {
                     if let url = cached[String(id)] { found[id] = url }
                 }
             }
-            let uncached = missingIds.filter { found[$0] == nil }
-            for chunkStart in stride(from: 0, to: uncached.count, by: 100) {
-                let chunk = Array(uncached[chunkStart..<min(chunkStart + 100, uncached.count)])
-                let idList = chunk.map(String.init).joined(separator: ",")
-                guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(idList)&country=\(country)")
-                else { continue }
-                guard let (data, _) = try? await URLSession.shared.data(from: url),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let results = json["results"] as? [[String: Any]]
-                else { continue }
-                for item in results {
-                    guard let trackId = (item["trackId"] as? NSNumber)?.int64Value,
-                          let artwork = item["artworkUrl100"] as? String, !artwork.isEmpty
+            var remaining = missingIds.filter { found[$0] == nil }
+            let countries = [accountCountry, "us", "cn", "hk", "tw", "jp", "gb", "sg", "ca", "au", "kr", "de", "fr"]
+                .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            for country in countries where !remaining.isEmpty {
+                for chunkStart in stride(from: 0, to: remaining.count, by: 100) {
+                    let chunk = Array(remaining[chunkStart..<min(chunkStart + 100, remaining.count)])
+                    let idList = chunk.map(String.init).joined(separator: ",")
+                    guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(idList)&country=\(country)"),
+                          let (data, _) = try? await URLSession.shared.data(from: url),
+                          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let results = json["results"] as? [[String: Any]]
                     else { continue }
-                    found[trackId] = artwork
+                    for item in results {
+                        guard let trackId = (item["trackId"] as? NSNumber)?.int64Value,
+                              let artwork = (item["artworkUrl512"] as? String) ?? (item["artworkUrl100"] as? String),
+                              !artwork.isEmpty
+                        else { continue }
+                        found[trackId] = artwork
+                    }
+                }
+                remaining = remaining.filter { found[$0] == nil }
+            }
+            // Per-app catalogs for the rest, capped so a huge delisted tail
+            // does not hammer Apple; the detail page resolves its own app.
+            for id in remaining.prefix(60) {
+                if let artwork = await Self.platformArtwork(id: id, country: accountCountry) {
+                    found[id] = artwork
                 }
             }
             guard !found.isEmpty else { return }
@@ -1400,6 +1415,77 @@ final class AppStoreModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Artwork from MZStorePlatform (MDM lockup) or the App Store catalog
+    /// API; both sometimes still describe apps Lookup no longer returns.
+    private static func platformArtwork(id: Int64, country: String) async -> String? {
+        for platform in ["iphone", "ipad", "enterprisestore"] {
+            let raw = "https://uclient-api.itunes.apple.com/WebObjects/MZStorePlatform.woa/wa/lookup?version=2&id=\(id)&p=mdm-lockup&caller=MDM&platform=\(platform)&cc=\(country)"
+            guard let url = URL(string: raw),
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = json["results"] as? [String: Any],
+                  let app = results[String(id)] as? [String: Any],
+                  let artwork = app["artwork"] as? [String: Any],
+                  let icon = artwork["url"] as? String, !icon.isEmpty
+            else { continue }
+            return icon.replacingOccurrences(of: "{w}", with: "512")
+                .replacingOccurrences(of: "{h}", with: "512")
+                .replacingOccurrences(of: "{f}", with: "jpg")
+        }
+        for cc in [country, "us"] {
+            let raw = "https://apps.apple.com/api/apps/v1/catalog/\(cc)/apps/\(id)?platform=iphone"
+            guard let url = URL(string: raw),
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = json["data"] as? [[String: Any]], let item = items.first,
+                  let attributes = item["attributes"] as? [String: Any],
+                  let platformAttributes = attributes["platformAttributes"] as? [String: Any],
+                  let ios = platformAttributes["ios"] as? [String: Any],
+                  let artwork = ios["artwork"] as? [String: Any],
+                  let template = artwork["url"] as? String, !template.isEmpty
+            else { continue }
+            return template.replacingOccurrences(of: "{w}", with: "512")
+                .replacingOccurrences(of: "{h}", with: "512")
+                .replacingOccurrences(of: "{f}", with: "jpg")
+        }
+        return nil
+    }
+
+    /// Resolve one app's artwork on demand (detail page), updating the
+    /// purchased list and cache so the icon sticks.
+    func resolvePurchasedArtwork(id: Int64) async -> String? {
+        if let existing = purchasedApps.first(where: { $0.id == id })?.artworkUrl,
+           !existing.isEmpty { return existing }
+        let cacheKey = "purchasedArtworkCache.v1"
+        if let cached = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String],
+           let url = cached[String(id)] { return url }
+        let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
+            .lowercased()
+        var artwork: String?
+        for country in [accountCountry, "us", "cn", "hk", "tw", "jp", "gb"] where artwork == nil {
+            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(id)&country=\(country)"),
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let item = (json["results"] as? [[String: Any]])?.first
+            else { continue }
+            artwork = (item["artworkUrl512"] as? String) ?? (item["artworkUrl100"] as? String)
+        }
+        if artwork == nil {
+            artwork = await Self.platformArtwork(id: id, country: accountCountry)
+        }
+        guard let artwork, !artwork.isEmpty else { return nil }
+        var merged = (UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String]) ?? [:]
+        merged[String(id)] = artwork
+        UserDefaults.standard.set(merged, forKey: cacheKey)
+        purchasedApps = purchasedApps.map { app in
+            guard app.id == id, (app.artworkUrl ?? "").isEmpty else { return app }
+            var copy = app
+            copy.artworkUrl = artwork
+            return copy
+        }
+        return artwork
     }
 
     #if DEBUG
