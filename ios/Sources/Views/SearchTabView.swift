@@ -256,7 +256,7 @@ struct SearchTabView: View {
 
     private var homeContent: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 14) {
                 selectorCapsules
 
                 if !recentTerms.isEmpty {
@@ -270,8 +270,8 @@ struct SearchTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 24)
+            .padding(.top, 6)
+            .padding(.bottom, 16)
         }
         .background(Color(UIColor.systemGroupedBackground))
         .onAppear { loadCharts() }
@@ -367,7 +367,7 @@ struct SearchTabView: View {
     private var appStoreCard: some View {
         HomeCard {
             Text(verbatim: "App Store")
-                .font(.title2.weight(.bold))
+                .font(.title3.weight(.bold))
 
             HStack(spacing: 12) {
                 NavigationLink {
@@ -413,11 +413,11 @@ struct SearchTabView: View {
         systemImage: String,
         color: Color
     ) -> some View {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 4) {
                 Image(systemName: systemImage)
                     .font(.title3.weight(.semibold))
                     .foregroundColor(color)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 32, height: 32)
                     .background(
                         colorScheme == .dark
                             ? Color(UIColor.systemGray5) // #2C2C2E icon square
@@ -431,10 +431,10 @@ struct SearchTabView: View {
                 Text(L10n.tr(subtitleKey))
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
             }
-            .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
             .padding(12)
             .background(
                 colorScheme == .dark ? Color.black.opacity(0.22) : Color.clear,
@@ -453,7 +453,7 @@ struct SearchTabView: View {
         HomeCard {
             HStack {
                 Text(L10n.tr("search.chart.title"))
-                    .font(.title2.weight(.bold))
+                    .font(.title3.weight(.bold))
                 Spacer()
                 NavigationLink {
                     ChartListView(
@@ -512,13 +512,13 @@ struct SearchTabView: View {
             .animation(.easeInOut(duration: 0.2), value: chartKind)
 
             VStack(spacing: 0) {
-                ForEach(Array(chartApps.prefix(10).enumerated()), id: \.element.id) { index, app in
+                ForEach(Array(chartApps.prefix(5).enumerated()), id: \.element.id) { index, app in
                     chartRow(rank: index + 1, app: app)
-                    if index < min(chartApps.count, 10) - 1 {
+                    if index < min(chartApps.count, 5) - 1 {
                         Rectangle()
                             .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
                             .frame(height: 0.5)
-                            .padding(.leading, 100)
+                            .padding(.leading, 104)
                     }
                 }
             }
@@ -535,7 +535,7 @@ struct SearchTabView: View {
                     .foregroundColor(crownColor(rank: rank))
                     .frame(width: 24)
 
-                AppArtworkView(urlString: app.artworkUrl, size: 52)
+                AppArtworkView(urlString: app.artworkUrl, size: 56)
                     .equatable()
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -558,7 +558,7 @@ struct SearchTabView: View {
                     .padding(.vertical, 6)
                     .background(Color(UIColor.systemGray5), in: Capsule())
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
