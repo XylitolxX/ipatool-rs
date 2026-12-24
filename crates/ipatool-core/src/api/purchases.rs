@@ -1688,7 +1688,7 @@ mod tests {
 
     #[test]
     fn parses_commerce_page_filters_non_apps_and_dedupes_invoices() {
-        let page = br#"{
+        let page = r#"{
             "data": {"attributes": {
                 "is-complete": false,
                 "purchases": [
@@ -1705,7 +1705,7 @@ mod tests {
             }}
         }"#;
         let mut seen = std::collections::HashSet::new();
-        let (apps, complete, new) = parse_commerce_page(page, &mut seen).unwrap();
+        let (apps, complete, new) = parse_commerce_page(page.as_bytes(), &mut seen).unwrap();
         assert!(!complete);
         assert_eq!(new, 2);
         let ids: Vec<i64> = apps.iter().map(|a| a.id).collect();
@@ -1719,7 +1719,7 @@ mod tests {
         assert_eq!(apps[2].purchase_date.as_deref(), Some("2019-05-06T00:00:00Z"));
 
         // Same page again: every invoice is a duplicate, nothing new.
-        let (apps2, _, new2) = parse_commerce_page(page, &mut seen).unwrap();
+        let (apps2, _, new2) = parse_commerce_page(page.as_bytes(), &mut seen).unwrap();
         assert!(apps2.is_empty());
         assert_eq!(new2, 0);
 
