@@ -7,6 +7,7 @@ import UIKit
 /// Native Liquid Glass on iOS 26+, ultraThinMaterial fallback below.
 struct GlassDockBar: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var selectionNamespace
     @Binding var selection: RootTab
     var downloadsBadge: Int = 0
     var accountBadge: Bool = false
@@ -26,15 +27,31 @@ struct GlassDockBar: View {
     ]
 
     var body: some View {
+        Group {
+            if #available(iOS 26.0, *) {
+                // Native Liquid Glass: one interactive glass capsule inside a
+                // GlassEffectContainer; the selection pill slides within it
+                // (matched geometry) instead of an opaque black block.
+                GlassEffectContainer(spacing: 8) {
+                    dockContent
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
+            } else {
+                dockContent
+                    .modifier(GlassCapsuleSurface())
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 6)
+    }
+
+    private var dockContent: some View {
         HStack(spacing: 2) {
             ForEach(items) { item in
                 dockButton(item)
             }
         }
         .padding(5)
-        .modifier(GlassCapsuleSurface())
-        .padding(.horizontal, 18)
-        .padding(.bottom, 6)
     }
 
     private func dockButton(_ item: Item) -> some View {
@@ -56,23 +73,22 @@ struct GlassDockBar: View {
                     .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            // Reference dock: selected item is a black capsule with white
-            // icon/text (darker than the translucent dock), unselected gray.
-            .foregroundColor(isSelected ? .white : .secondary)
+            // Native tab-bar selection: translucent tint pill that slides
+            // inside the glass dock, primary icon/text when selected.
+            .foregroundColor(isSelected ? .primary : .secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .background(
-                isSelected ? Color.black : Color.clear,
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    isSelected && colorScheme == .dark
-                        ? Color.white.opacity(0.10)
-                        : Color.clear,
-                    lineWidth: 0.5
-                )
-            )
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(
+                            colorScheme == .dark
+                                ? Color.white.opacity(0.22)
+                                : Color.black.opacity(0.10)
+                        )
+                        .matchedGeometryEffect(id: "dockSelection", in: selectionNamespace)
+                }
+            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
