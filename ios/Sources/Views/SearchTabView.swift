@@ -16,6 +16,7 @@ struct SearchTabView: View {
     @State private var chartApps: [ChartApp] = []
     @State private var chartGenreId: Int?
     @AppStorage("search.recentTerms") private var recentTermsRaw: String = ""
+    @State private var headerAvatar: UIImage?
 
     private var recentTerms: [String] {
         recentTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
@@ -43,7 +44,20 @@ struct SearchTabView: View {
         AdaptiveNavigationContainer {
             searchMainContent
                 .navigationTitle(L10n.tr("search.nav_title"))
-                .navigationBarTitleDisplayMode(.inline)
+                .navigationBarTitleDisplayMode(.large)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            store.selectedTab = .account
+                        } label: {
+                            headerAvatarView
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.tr("tab.account"))
+                    }
+                }
+                .onAppear { reloadHeaderAvatar() }
+                .onChange(of: store.account?.id) { _ in reloadHeaderAvatar() }
                 .searchable(
                     text: $query,
                     placement: .navigationBarDrawer(displayMode: .always),
@@ -256,7 +270,7 @@ struct SearchTabView: View {
 
     private var homeContent: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 18) {
                 selectorCapsules
 
                 if !recentTerms.isEmpty {
@@ -270,7 +284,7 @@ struct SearchTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 6)
+            .padding(.top, 10)
             .padding(.bottom, 16)
         }
         .background(Color(UIColor.systemGroupedBackground))
@@ -284,15 +298,15 @@ struct SearchTabView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "globe")
-                    Text(Formatters.countryDisplayName(store.selectedCountry))
-                        .font(.subheadline.weight(.medium))
+                    Text(shortCountryName)
+                        .font(.footnote.weight(.medium))
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(.secondary)
                 }
                 .foregroundColor(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
                 .background(Color(UIColor.systemGray5), in: Capsule())
             }
             .buttonStyle(.plain)
@@ -308,15 +322,15 @@ struct SearchTabView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: store.selectedPlatform.systemImageName)
-                    Text(store.selectedPlatform.localizedTitle)
-                        .font(.subheadline.weight(.medium))
+                    Text(platformCapsuleTitle)
+                        .font(.footnote.weight(.medium))
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(.secondary)
                 }
                 .foregroundColor(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
                 .background(Color(UIColor.systemGray5), in: Capsule())
             }
 
@@ -367,7 +381,7 @@ struct SearchTabView: View {
     private var appStoreCard: some View {
         HomeCard {
             Text(verbatim: "App Store")
-                .font(.title3.weight(.bold))
+                .font(.title2.weight(.bold))
 
             HStack(spacing: 12) {
                 NavigationLink {
@@ -413,16 +427,16 @@ struct SearchTabView: View {
         systemImage: String,
         color: Color
     ) -> some View {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: systemImage)
-                    .font(.title3.weight(.semibold))
+                    .font(.title2.weight(.semibold))
                     .foregroundColor(color)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .background(
                         colorScheme == .dark
                             ? Color(UIColor.systemGray5) // #2C2C2E icon square
                             : color.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                     )
                 Text(L10n.tr(titleKey))
                     .font(.subheadline.weight(.semibold))
@@ -434,14 +448,14 @@ struct SearchTabView: View {
                     .lineLimit(1)
                     .multilineTextAlignment(.leading)
             }
-            .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
-            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
+            .padding(14)
             .background(
                 colorScheme == .dark ? Color.black.opacity(0.22) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(
                         color.opacity(colorScheme == .dark ? 0.55 : 0.45),
                         lineWidth: 1
@@ -453,7 +467,7 @@ struct SearchTabView: View {
         HomeCard {
             HStack {
                 Text(L10n.tr("search.chart.title"))
-                    .font(.title3.weight(.bold))
+                    .font(.title2.weight(.bold))
                 Spacer()
                 NavigationLink {
                     ChartListView(
@@ -483,7 +497,7 @@ struct SearchTabView: View {
                                     : Color.secondary
                             )
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 9)
                             .background(
                                 isSelected
                                     ? (colorScheme == .dark
@@ -512,13 +526,13 @@ struct SearchTabView: View {
             .animation(.easeInOut(duration: 0.2), value: chartKind)
 
             VStack(spacing: 0) {
-                ForEach(Array(chartApps.prefix(5).enumerated()), id: \.element.id) { index, app in
+                ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
                     chartRow(rank: index + 1, app: app)
-                    if index < min(chartApps.count, 5) - 1 {
+                    if index < min(chartApps.count, 3) - 1 {
                         Rectangle()
                             .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
                             .frame(height: 0.5)
-                            .padding(.leading, 104)
+                            .padding(.leading, 112)
                     }
                 }
             }
@@ -535,15 +549,15 @@ struct SearchTabView: View {
                     .foregroundColor(crownColor(rank: rank))
                     .frame(width: 24)
 
-                AppArtworkView(urlString: app.artworkUrl, size: 56)
+                AppArtworkView(urlString: app.artworkUrl, size: 60)
                     .equatable()
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(app.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.primary)
                         .lineLimit(1)
-                    Text(app.genre)
+                    Text(localizedGenre(app.genre))
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -558,7 +572,7 @@ struct SearchTabView: View {
                     .padding(.vertical, 6)
                     .background(Color(UIColor.systemGray5), in: Capsule())
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -593,6 +607,57 @@ struct SearchTabView: View {
             currentVersionReleaseDate: nil,
             platform: store.selectedPlatform
         )
+    }
+
+    private var shortCountryName: String {
+        Locale.current.localizedString(forRegionCode: store.selectedCountry.uppercased())
+            ?? store.selectedCountry.uppercased()
+    }
+
+    private var platformCapsuleTitle: String {
+        store.selectedPlatform == .iphone ? "iOS" : store.selectedPlatform.localizedTitle
+    }
+
+    private func reloadHeaderAvatar() {
+        headerAvatar = store.account.flatMap { AccountAvatarStore.loadImage(accountId: $0.id) }
+    }
+
+    @ViewBuilder
+    private var headerAvatarView: some View {
+        if let headerAvatar {
+            Image(uiImage: headerAvatar)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 38, height: 38)
+                .clipShape(Circle())
+        } else if let initial = store.account?.name
+            .trimmingCharacters(in: .whitespacesAndNewlines).first {
+            Text(String(initial).uppercased())
+                .font(.headline.weight(.semibold))
+                .foregroundColor(.accentColor)
+                .frame(width: 38, height: 38)
+                .background(Color.accentColor.opacity(0.14), in: Circle())
+        } else {
+            Image(systemName: "person.crop.circle.fill")
+                .font(.system(size: 34))
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private func localizedGenre(_ genre: String) -> String {
+        guard Locale.current.languageCode?.hasPrefix("zh") == true else { return genre }
+        let map: [String: String] = [
+            "Finance": "财务", "Utilities": "工具", "Productivity": "效率",
+            "Entertainment": "娱乐", "Games": "游戏", "Social Networking": "社交",
+            "Photo & Video": "摄影与录像", "Music": "音乐", "Education": "教育",
+            "Health & Fitness": "健康健美", "Shopping": "购物", "Travel": "旅游",
+            "News": "新闻", "Sports": "体育", "Business": "商务",
+            "Lifestyle": "生活", "Food & Drink": "美食佳饮", "Books": "图书",
+            "Reference": "参考", "Weather": "天气", "Navigation": "导航",
+            "Graphics & Design": "图形与设计", "Developer Tools": "开发者工具",
+            "Medical": "医疗", "Kids": "儿童", "Stickers": "贴纸",
+        ]
+        return map[genre] ?? genre
     }
 
     private func loadCharts() {

@@ -131,7 +131,7 @@
 
 /* Search Tab & Storefront Picker */
 "search.nav_title" = "搜索";
-"search.prompt" = "应用名称或 Bundle ID";
+"search.prompt" = "名称、App ID、Bundle ID 或链接";
 "search.loading_platform" = "正在搜索 %@ · %@…";
 "search.platform_selector_accessibility" = "目标平台";
 "search.failed_title" = "搜索失败";

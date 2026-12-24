@@ -131,7 +131,7 @@
 
 /* Search Tab & Storefront Picker */
 "search.nav_title" = "Search";
-"search.prompt" = "App name or Bundle ID";
+"search.prompt" = "Name, App ID, Bundle ID or link";
 "search.loading_platform" = "Searching %@ (%@)…";
 "search.platform_selector_accessibility" = "Target Platform";
 "search.failed_title" = "Search Failed";

@@ -47,20 +47,20 @@ struct GlassDockBar: View {
             VStack(spacing: 2) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: item.systemImage)
-                        .font(.system(size: 21, weight: .semibold))
-                        .frame(width: 30, height: 26)
+                        .font(.system(size: 19, weight: .semibold))
+                        .frame(width: 28, height: 24)
                     badge(for: item.tab)
                         .offset(x: 9, y: -5)
                 }
                 Text(L10n.tr(item.titleKey))
-                    .font(.caption2.weight(isSelected ? .semibold : .medium))
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
             // Reference dock: selected item is a black capsule with white
             // icon/text (darker than the translucent dock), unselected gray.
             .foregroundColor(isSelected ? .white : .secondary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
             .background(
                 isSelected ? Color.black : Color.clear,
                 in: Capsule()
@@ -147,11 +147,11 @@ struct HomeCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        VStack(alignment: .leading, spacing: 10) {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        VStack(alignment: .leading, spacing: 16) {
             content()
         }
-        .padding(14)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             colorScheme == .dark

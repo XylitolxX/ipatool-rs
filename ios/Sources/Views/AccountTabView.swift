@@ -1887,7 +1887,7 @@ private struct EditAliasSheetView: View {
 /// Per-account avatar images stored in the app sandbox:
 /// `Documents/AccountAvatars/avatar-<sanitized account id>-<hash>.jpg`.
 /// The hash suffix keeps ids that sanitize to the same string from colliding.
-private enum AccountAvatarStore {
+enum AccountAvatarStore {
     private static let maxPixelSize: CGFloat = 512
 
     private static func fileURL(accountId: String) -> URL? {
