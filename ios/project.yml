@@ -47,7 +47,9 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         LSApplicationQueriesSchemes:
           - apple-magnifier
-        NSLocalNetworkUsageDescription: "Used only as an offline fallback on iOS 15–16 to resolve the on-device loopback OTA server."
+          - itms-beta
+        NSLocalNetworkUsageDescription: "Used for Wi-Fi transfer on your local network and as an offline fallback on iOS 15–16 to resolve the on-device loopback OTA server."
+        NSFaceIDUsageDescription: "Used to unlock IPATooL when App Lock is on."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:

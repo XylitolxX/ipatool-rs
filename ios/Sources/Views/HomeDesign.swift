@@ -208,8 +208,8 @@ struct ChartApp: Identifiable, Equatable {
 enum ChartService {
     /// Apple public marketing RSS, e.g.
     /// https://itunes.apple.com/us/rss/topfreeapplications/limit=25/json
-    static func fetch(kind: ChartKind, country: String, genreId: Int?) async -> [ChartApp] {
-        var path = "https://itunes.apple.com/\(country.lowercased())/rss/\(kind.rssName)/limit=25"
+    static func fetch(kind: ChartKind, country: String, genreId: Int?, limit: Int = 25) async -> [ChartApp] {
+        var path = "https://itunes.apple.com/\(country.lowercased())/rss/\(kind.rssName)/limit=\(limit)"
         if let genreId {
             path += "/genre=\(genreId)"
         }

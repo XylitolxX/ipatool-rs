@@ -223,6 +223,8 @@ struct AccountTabView: View {
     /// so switching accounts switches the avatar with it.
     @State private var avatarImage: UIImage?
     @State private var avatarAccountId: String?
+    @AppStorage("proModeEnabled") private var proModeEnabled = false
+    @AppStorage("appLockEnabled") private var appLockEnabled = false
 
     var body: some View {
         AdaptiveNavigationContainer {
@@ -665,6 +667,59 @@ struct AccountTabView: View {
                         : "\(downloads.activeDownloads.count)",
                     icon: "arrow.down.circle.fill",
                     color: .blue
+                )
+            }
+
+            if proModeEnabled {
+                NavigationLink {
+                    LazyView(PackagesView())
+                } label: {
+                    settingsRowLabel(
+                        title: Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "应用包" : "Packages",
+                        value: nil,
+                        icon: "shippingbox.fill",
+                        color: .orange
+                    )
+                }
+            }
+
+            NavigationLink {
+                LazyView(WiFiTransferView())
+            } label: {
+                settingsRowLabel(
+                    title: Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "Wi-Fi 传输" : "Wi-Fi Transfer",
+                    value: nil,
+                    icon: "wifi",
+                    color: .teal
+                )
+            }
+
+            NavigationLink {
+                LazyView(TestFlightView())
+            } label: {
+                settingsRowLabel(
+                    title: "TestFlight",
+                    value: nil,
+                    icon: "paperplane.fill",
+                    color: .blue
+                )
+            }
+
+            Toggle(isOn: $proModeEnabled) {
+                settingsRowLabel(
+                    title: Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "专业模式" : "Pro Mode",
+                    value: nil,
+                    icon: "wrench.and.screwdriver.fill",
+                    color: .indigo
+                )
+            }
+
+            Toggle(isOn: $appLockEnabled) {
+                settingsRowLabel(
+                    title: Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "应用锁" : "App Lock",
+                    value: nil,
+                    icon: "lock.fill",
+                    color: .green
                 )
             }
 

@@ -66,6 +66,7 @@ struct RootTabView: View {
                 accountBadge: updateChecker.hasUnseenUpdate
             )
         }
+        .modifier(AppLockGate())
         .overlay(alignment: .top) {
             ToastBannerOverlay(toast: store.toast)
         }

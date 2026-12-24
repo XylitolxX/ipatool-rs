@@ -370,36 +370,39 @@ struct SearchTabView: View {
                 .font(.title2.weight(.bold))
 
             HStack(spacing: 12) {
-                storeEntryCard(
-                    titleKey: "search.store.today",
-                    subtitleKey: "search.store.today_subtitle",
-                    systemImage: "sparkles",
-                    color: .purple
-                ) {
-                    chartGenreId = nil
-                    chartKind = .free
-                    loadCharts()
+                NavigationLink {
+                    DiscoverView(title: L10n.tr("search.store.today"), kind: .free, fixedGenreId: nil)
+                } label: {
+                    storeEntryCard(
+                        titleKey: "search.store.today",
+                        subtitleKey: "search.store.today_subtitle",
+                        systemImage: "sparkles",
+                        color: .purple
+                    )
                 }
-                storeEntryCard(
-                    titleKey: "search.store.apps",
-                    subtitleKey: "search.store.apps_subtitle",
-                    systemImage: "square.grid.2x2.fill",
-                    color: .blue
-                ) {
-                    chartGenreId = nil
-                    chartKind = .paid
-                    loadCharts()
+                .buttonStyle(.plain)
+                NavigationLink {
+                    DiscoverView(title: L10n.tr("search.store.apps"), kind: .paid, fixedGenreId: nil)
+                } label: {
+                    storeEntryCard(
+                        titleKey: "search.store.apps",
+                        subtitleKey: "search.store.apps_subtitle",
+                        systemImage: "square.grid.2x2.fill",
+                        color: .blue
+                    )
                 }
-                storeEntryCard(
-                    titleKey: "search.store.games",
-                    subtitleKey: "search.store.games_subtitle",
-                    systemImage: "gamecontroller.fill",
-                    color: .pink
-                ) {
-                    chartGenreId = 6014
-                    chartKind = .free
-                    loadCharts()
+                .buttonStyle(.plain)
+                NavigationLink {
+                    DiscoverView(title: L10n.tr("search.store.games"), kind: .free, fixedGenreId: 6014)
+                } label: {
+                    storeEntryCard(
+                        titleKey: "search.store.games",
+                        subtitleKey: "search.store.games_subtitle",
+                        systemImage: "gamecontroller.fill",
+                        color: .pink
+                    )
                 }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -408,10 +411,8 @@ struct SearchTabView: View {
         titleKey: String,
         subtitleKey: String,
         systemImage: String,
-        color: Color,
-        action: @escaping () -> Void
+        color: Color
     ) -> some View {
-        Button(action: action) {
             VStack(alignment: .leading, spacing: 7) {
                 Image(systemName: systemImage)
                     .font(.title3.weight(.semibold))
@@ -446,8 +447,6 @@ struct SearchTabView: View {
                         lineWidth: 1
                     )
             )
-        }
-        .buttonStyle(.plain)
     }
 
     private var chartCard: some View {
@@ -456,9 +455,17 @@ struct SearchTabView: View {
                 Text(L10n.tr("search.chart.title"))
                     .font(.title2.weight(.bold))
                 Spacer()
-                Text(L10n.tr("search.chart.view_all"))
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
+                NavigationLink {
+                    ChartListView(
+                        title: L10n.tr("search.chart.title"),
+                        kind: chartKind,
+                        genreId: chartGenreId
+                    )
+                } label: {
+                    Text(L10n.tr("search.chart.view_all"))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
             }
 
             HStack(spacing: 0) {
