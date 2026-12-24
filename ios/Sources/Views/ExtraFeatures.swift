@@ -284,7 +284,7 @@ struct PackageDetailView: View {
                     Label(T("导出 / 分享 IPA", "Export / Share IPA"), systemImage: "square.and.arrow.up")
                 }
             }
-            Section(header: Text(T("包内文件列表", "Contents"))) {
+            Section {
                 ForEach(filtered.prefix(2000)) { entry in
                     HStack {
                         Text(entry.name)
@@ -297,6 +297,8 @@ struct PackageDetailView: View {
                             .foregroundColor(.secondary)
                     }
                 }
+            } header: {
+                Text(T("包内文件列表", "Contents"))
             }
         }
         .navigationTitle(T("应用包详情", "Package"))
@@ -522,7 +524,7 @@ struct TestFlightView: View {
                     Label(T("打开 TestFlight", "Open TestFlight"), systemImage: "paperplane.fill")
                 }
             }
-            Section(header: Text(T("邀请链接", "Invite link"))) {
+            Section {
                 TextField("https://testflight.apple.com/join/…", text: $inviteLink)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
@@ -541,6 +543,8 @@ struct TestFlightView: View {
                         .font(.subheadline)
                         .foregroundColor(.orange)
                 }
+            } header: {
+                Text(T("邀请链接", "Invite link"))
             } footer: {
                 Text(T("TestFlight 测试版的下载与安装由苹果 TestFlight App 完成，这里提供入口与邀请链接跳转。",
                        "TestFlight builds are installed by Apple's TestFlight app; this provides the entry and invite-link handoff."))
@@ -670,7 +674,7 @@ struct DiscoverView: View {
                     Label(T("全部榜单", "Full chart"), systemImage: "list.number")
                 }
             }
-            Section(header: Text(T("分类榜单", "Categories"))) {
+            Section {
                 ForEach(genres, id: \.id) { genre in
                     NavigationLink {
                         ChartListView(title: T(genre.zh, genre.en), kind: kind, genreId: genre.id)
@@ -678,6 +682,8 @@ struct DiscoverView: View {
                         Label(T(genre.zh, genre.en), systemImage: genre.icon)
                     }
                 }
+            } header: {
+                Text(T("分类榜单", "Categories"))
             }
         }
         .navigationTitle(title)
