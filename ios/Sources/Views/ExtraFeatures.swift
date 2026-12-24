@@ -100,7 +100,7 @@ enum ZipInspector {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? handle.close() }
         guard let fileSize = try? handle.seekToEnd(), fileSize > 22 else { return [] }
-        let tailLength = min<UInt64>(fileSize, 65_557)
+        let tailLength = Swift.min(fileSize, 65_557)
         try? handle.seek(toOffset: fileSize - tailLength)
         guard let tail = try? handle.read(upToCount: Int(tailLength)) else { return [] }
         // Find End Of Central Directory record (signature 0x06054b50).
