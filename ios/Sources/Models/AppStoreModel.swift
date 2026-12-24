@@ -1333,6 +1333,7 @@ final class AppStoreModel: ObservableObject {
             )
             hasLoadedPurchases = true
             isLoadingPurchases = false
+            backfillPurchasedArtwork(seq: seq)
             let refreshedAccount = core.currentAccount()
             if account != refreshedAccount {
                 account = refreshedAccount
@@ -1347,6 +1348,57 @@ final class AppStoreModel: ObservableObject {
                 level: .warn,
                 category: "Library"
             )
+        }
+    }
+
+    /// Commerce full-history rows carry no artwork, so backfill icons for entries
+    /// missing one via the public iTunes Lookup API (batched by app id).
+    /// Delisted apps simply won't be in the lookup results and keep the placeholder.
+    private func backfillPurchasedArtwork(seq: UInt64) {
+        let missingIds = purchasedApps
+            .filter { ($0.artworkUrl ?? "").isEmpty }
+            .map { $0.id }
+        guard !missingIds.isEmpty else { return }
+        let country = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
+            .lowercased()
+        Task { [weak self] in
+            var found: [Int64: String] = [:]
+            let cacheKey = "purchasedArtworkCache.v1"
+            if let cached = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] {
+                for id in missingIds {
+                    if let url = cached[String(id)] { found[id] = url }
+                }
+            }
+            let uncached = missingIds.filter { found[$0] == nil }
+            for chunkStart in stride(from: 0, to: uncached.count, by: 100) {
+                let chunk = Array(uncached[chunkStart..<min(chunkStart + 100, uncached.count)])
+                let idList = chunk.map(String.init).joined(separator: ",")
+                guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(idList)&country=\(country)")
+                else { continue }
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let results = json["results"] as? [[String: Any]]
+                else { continue }
+                for item in results {
+                    guard let trackId = (item["trackId"] as? NSNumber)?.int64Value,
+                          let artwork = item["artworkUrl100"] as? String, !artwork.isEmpty
+                    else { continue }
+                    found[trackId] = artwork
+                }
+            }
+            guard !found.isEmpty else { return }
+            var merged = (UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String]) ?? [:]
+            for (id, url) in found { merged[String(id)] = url }
+            UserDefaults.standard.set(merged, forKey: cacheKey)
+            await MainActor.run {
+                guard let self, seq == self.purchasesSeq else { return }
+                self.purchasedApps = self.purchasedApps.map { app in
+                    guard (app.artworkUrl ?? "").isEmpty, let url = found[app.id] else { return app }
+                    var copy = app
+                    copy.artworkUrl = url
+                    return copy
+                }
+            }
         }
     }
 
