@@ -55,6 +55,14 @@
 "account.signed_in.storefront_id" = "StoreFront ID";
 "account.signed_in.dsid" = "DSID";
 "account.signed_in.sign_out" = "Sign Out";
+"account.avatar.title" = "Avatar";
+"account.avatar.change_button" = "Change Avatar";
+"account.avatar.restore_button" = "Restore Default Avatar";
+"account.avatar.custom_value" = "Custom";
+"account.avatar.default_value" = "Default";
+"account.avatar.updated" = "Avatar updated";
+"account.avatar.restored" = "Default avatar restored";
+"account.avatar.save_failed" = "Failed to save avatar. Please try again.";
 
 "account.accounts.section" = "Accounts (%@)";
 "account.accounts.footer" = "Tap to switch. Swipe left to edit alias or sign out.";
@@ -150,6 +158,10 @@
 "library.no_filter_matches_title" = "No Matches";
 "library.no_filter_matches_subtitle" = "Try clearing the search or platform filter.";
 "library.count_header" = "%@ of %@ Apps";
+"library.diagnostics.summary" = "%@ purchases · %@ in full history";
+"library.diagnostics.commerce_failed" = "Full history failed to load. Tap for details";
+"library.diagnostics.copy_error" = "Copy Error";
+"library.diagnostics.error_copied" = "Error copied";
 "library.signed_out_title" = "Sign In to View Library";
 "library.signed_out_subtitle" = "Browse and download apps owned by your Apple ID, including delisted ones.";
 "library.go_to_account_button" = "Sign In";

@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -217,6 +218,11 @@ struct AccountTabView: View {
 
     @StateObject private var initialSignIn = AccountSignInController()
     @State private var activeSheet: AccountSheetModal?
+    @State private var showAvatarPicker: Bool = false
+    /// Custom avatar for `avatarAccountId` only; reloaded whenever the active account changes
+    /// so switching accounts switches the avatar with it.
+    @State private var avatarImage: UIImage?
+    @State private var avatarAccountId: String?
 
     var body: some View {
         AdaptiveNavigationContainer {
@@ -265,6 +271,12 @@ struct AccountTabView: View {
                     .environmentObject(store)
             }
         }
+        .onAppear {
+            reloadAvatarForCurrentAccount()
+        }
+        .onChange(of: store.account?.id) { _ in
+            reloadAvatarForCurrentAccount()
+        }
 
         if #available(iOS 16.0, *) {
             baseList.navigationDestination(isPresented: $store.shouldOpenAbout) {
@@ -285,7 +297,31 @@ struct AccountTabView: View {
     private func signedInSection(_ account: FfiAccountInfo) -> some View {
         Section {
             HStack(alignment: .center, spacing: 16) {
-                profileAvatar(for: account, size: 68)
+                Button {
+                    showAvatarPicker = true
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        profileAvatar(for: account, size: 68)
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 22, height: 22)
+                            .background(Color.accentColor, in: Circle())
+                            .overlay(Circle().stroke(Color(UIColor.systemBackground), lineWidth: 2))
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("account.avatar.change_button"))
+                .contextMenu {
+                    avatarMenuItems(for: account)
+                }
+                // Anchored on the avatar button (not the List) so the iOS 15 sheet
+                // fallback does not compete with the List's own `.sheet(item:)`.
+                .modifier(
+                    AccountAvatarPickerModifier(isPresented: $showAvatarPicker) { picked in
+                        savePickedAvatar(picked)
+                    }
+                )
                 VStack(alignment: .leading, spacing: 4) {
                     Text(account.name.isEmpty ? account.email : account.name)
                         .font(.title3.weight(.semibold))
@@ -373,7 +409,94 @@ struct AccountTabView: View {
                 }
                 .padding(.vertical, 4)
             }
+
+            Menu {
+                avatarMenuItems(for: account)
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.body)
+                        .frame(width: 26)
+                    Text(L10n.tr("account.avatar.title"))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Text(
+                        hasCustomAvatar(for: account)
+                            ? L10n.tr("account.avatar.custom_value")
+                            : L10n.tr("account.avatar.default_value")
+                    )
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(Color(UIColor.tertiaryLabel))
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
         }
+    }
+
+    @ViewBuilder
+    private func avatarMenuItems(for account: FfiAccountInfo) -> some View {
+        Button {
+            showAvatarPicker = true
+        } label: {
+            Label(L10n.tr("account.avatar.change_button"), systemImage: "photo")
+        }
+        if hasCustomAvatar(for: account) {
+            Button(role: .destructive) {
+                restoreDefaultAvatar(for: account)
+            } label: {
+                Label(
+                    L10n.tr("account.avatar.restore_button"),
+                    systemImage: "person.crop.circle.badge.xmark"
+                )
+            }
+        }
+    }
+
+    private func hasCustomAvatar(for account: FfiAccountInfo) -> Bool {
+        avatarAccountId == account.id && avatarImage != nil
+    }
+
+    private func reloadAvatarForCurrentAccount() {
+        guard let account = store.account else {
+            avatarImage = nil
+            avatarAccountId = nil
+            return
+        }
+        avatarAccountId = account.id
+        avatarImage = AccountAvatarStore.loadImage(accountId: account.id)
+    }
+
+    private func savePickedAvatar(_ picked: UIImage) {
+        guard let account = store.account else { return }
+        guard let saved = AccountAvatarStore.save(picked, accountId: account.id) else {
+            store.toast.show(
+                L10n.tr("account.avatar.save_failed"),
+                systemImage: "exclamationmark.triangle"
+            )
+            return
+        }
+        avatarAccountId = account.id
+        avatarImage = saved
+        store.toast.show(
+            L10n.tr("account.avatar.updated"),
+            systemImage: "checkmark.circle.fill"
+        )
+    }
+
+    private func restoreDefaultAvatar(for account: FfiAccountInfo) {
+        AccountAvatarStore.remove(accountId: account.id)
+        if avatarAccountId == account.id {
+            avatarImage = nil
+        }
+        store.toast.show(
+            L10n.tr("account.avatar.restored"),
+            systemImage: "person.crop.circle"
+        )
     }
 
     private var signOutSection: some View {
@@ -397,7 +520,13 @@ struct AccountTabView: View {
         return ZStack {
             Circle()
                 .fill(Color.accentColor.opacity(0.14))
-            if let initial, !initial.isEmpty {
+            if hasCustomAvatar(for: account), let avatarImage {
+                Image(uiImage: avatarImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else if let initial, !initial.isEmpty {
                 Text(initial)
                     .font(.headline.weight(.semibold))
                     .foregroundColor(.accentColor)
@@ -1694,6 +1823,209 @@ private struct EditAliasSheetView: View {
             dismiss()
         } catch {
             errorMessage = Formatters.friendlyError(error)
+        }
+    }
+}
+
+// MARK: - Custom account avatar
+
+/// Per-account avatar images stored in the app sandbox:
+/// `Documents/AccountAvatars/avatar-<sanitized account id>-<hash>.jpg`.
+/// The hash suffix keeps ids that sanitize to the same string from colliding.
+private enum AccountAvatarStore {
+    private static let maxPixelSize: CGFloat = 512
+
+    private static func fileURL(accountId: String) -> URL? {
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory,
+            in: .userDomainMask
+        ).first else {
+            return nil
+        }
+        let sanitized = String(
+            accountId.map { ch -> Character in
+                (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".")
+                    ? ch
+                    : "_"
+            }
+        )
+        let base = sanitized.isEmpty ? "account" : sanitized
+        // FNV-1a over the raw id: stable across launches, unlike `hashValue`.
+        var hash: UInt32 = 0x811c_9dc5
+        for byte in accountId.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 0x0100_0193
+        }
+        let fileName = String(format: "avatar-%@-%08x.jpg", base, hash)
+        return documents
+            .appendingPathComponent("AccountAvatars", isDirectory: true)
+            .appendingPathComponent(fileName)
+    }
+
+    static func loadImage(accountId: String) -> UIImage? {
+        guard let url = fileURL(accountId: accountId),
+              let data = try? Data(contentsOf: url)
+        else {
+            return nil
+        }
+        return UIImage(data: data)
+    }
+
+    /// Center-crops to a square, downscales to at most 512×512, and writes JPEG (0.85)
+    /// atomically. Returns the processed image for immediate display, or nil on failure.
+    static func save(_ image: UIImage, accountId: String) -> UIImage? {
+        guard let url = fileURL(accountId: accountId),
+              image.size.width > 0,
+              image.size.height > 0
+        else {
+            return nil
+        }
+        let side = min(maxPixelSize, max(image.size.width, image.size.height))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let processed = UIGraphicsImageRenderer(
+            size: CGSize(width: side, height: side),
+            format: format
+        ).image { _ in
+            // Aspect-fill into the square: the overflow is center-cropped.
+            let scale = max(side / image.size.width, side / image.size.height)
+            let drawSize = CGSize(
+                width: image.size.width * scale,
+                height: image.size.height * scale
+            )
+            let origin = CGPoint(
+                x: (side - drawSize.width) / 2,
+                y: (side - drawSize.height) / 2
+            )
+            image.draw(in: CGRect(origin: origin, size: drawSize))
+        }
+        guard let data = processed.jpegData(compressionQuality: 0.85) else {
+            return nil
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: url, options: .atomic)
+        } catch {
+            return nil
+        }
+        return processed
+    }
+
+    static func remove(accountId: String) {
+        guard let url = fileURL(accountId: accountId) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
+/// Presents the system photo picker for avatar selection.
+/// iOS 16+ uses SwiftUI `PhotosPicker`; iOS 15 falls back to `PHPickerViewController`
+/// (also PhotosUI, iOS 14+). `UIImagePickerController` is deliberately not used: it
+/// requires `NSPhotoLibraryUsageDescription`, which this app does not declare, while
+/// both PhotosUI pickers run out of process and need no photo-library permission.
+private struct AccountAvatarPickerModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let onPick: (UIImage) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.modifier(
+                ModernAccountAvatarPickerModifier(
+                    isPresented: $isPresented,
+                    onPick: onPick
+                )
+            )
+        } else {
+            content.sheet(isPresented: $isPresented) {
+                LegacyAccountAvatarPickerView(onPick: onPick)
+                    .ignoresSafeArea()
+            }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+private struct ModernAccountAvatarPickerModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let onPick: (UIImage) -> Void
+    @State private var selection: PhotosPickerItem?
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(
+                isPresented: $isPresented,
+                selection: $selection,
+                matching: .images
+            )
+            .onChange(of: selection) { newSelection in
+                guard let newSelection else { return }
+                selection = nil
+                Task {
+                    guard let data = try? await newSelection.loadTransferable(type: Data.self),
+                          let image = UIImage(data: data)
+                    else {
+                        return
+                    }
+                    await MainActor.run {
+                        onPick(image)
+                    }
+                }
+            }
+    }
+}
+
+/// iOS 15 fallback: `PHPickerViewController` wrapped for SwiftUI.
+private struct LegacyAccountAvatarPickerView: UIViewControllerRepresentable {
+    @Environment(\.dismiss) private var dismiss
+    let onPick: (UIImage) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration()
+        configuration.selectionLimit = 1
+        configuration.filter = .images
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: PHPickerViewController,
+        context: Context
+    ) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, dismiss: { dismiss() })
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        private let onPick: (UIImage) -> Void
+        private let dismiss: () -> Void
+
+        init(onPick: @escaping (UIImage) -> Void, dismiss: @escaping () -> Void) {
+            self.onPick = onPick
+            self.dismiss = dismiss
+        }
+
+        func picker(
+            _ picker: PHPickerViewController,
+            didFinishPicking results: [PHPickerResult]
+        ) {
+            dismiss()
+            guard let provider = results.first?.itemProvider,
+                  provider.canLoadObject(ofClass: UIImage.self)
+            else {
+                return
+            }
+            let onPick = self.onPick
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                guard let image = object as? UIImage else { return }
+                DispatchQueue.main.async {
+                    onPick(image)
+                }
+            }
         }
     }
 }

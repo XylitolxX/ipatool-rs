@@ -657,6 +657,14 @@ final class AppStoreModel: ObservableObject {
     @Published var isLoadingPurchases: Bool = false
     @Published var hasLoadedPurchases: Bool = false
     @Published var purchasesError: String?
+    /// Source breakdown of the last successful purchases load: DAAP (recent purchases)
+    /// vs Commerce (full history). `commerceError` is set when the full-history leg
+    /// failed and `purchasedApps` only contains the DAAP results.
+    @Published var purchasesDiagnostics: (
+        daapCount: Int,
+        commerceCount: Int,
+        commerceError: String?
+    )?
     @Published var otaCaFingerprint: String = ""
 
     @Published var alertMessage: String?
@@ -1248,6 +1256,9 @@ final class AppStoreModel: ObservableObject {
         if purchasesError != nil {
             purchasesError = nil
         }
+        if purchasesDiagnostics != nil {
+            purchasesDiagnostics = nil
+        }
     }
 
     func insertPurchasedAppIfLoaded(app: FfiApp) {
@@ -1312,9 +1323,14 @@ final class AppStoreModel: ObservableObject {
         purchasesError = nil
 
         do {
-            let items = try await core.listPurchasedApps()
+            let result = try await core.listPurchasedAppsWithDiagnostics()
             guard seq == purchasesSeq else { return }
-            purchasedApps = items
+            purchasedApps = result.apps
+            purchasesDiagnostics = (
+                daapCount: Int(result.daapCount),
+                commerceCount: Int(result.commerceCount),
+                commerceError: result.commerceError
+            )
             hasLoadedPurchases = true
             isLoadingPurchases = false
             let refreshedAccount = core.currentAccount()

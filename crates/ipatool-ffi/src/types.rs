@@ -1,6 +1,6 @@
 use std::sync::{Arc, RwLock};
 
-use ipatool_core::api::purchases::PurchasedApp;
+use ipatool_core::api::purchases::{PurchasedApp, PurchasesDiagnostics};
 use ipatool_core::model::app::App;
 use ipatool_core::model::storefront::country_code_from_store_front;
 use ipatool_core::model::{AccountSummary, PackageFormat, Platform};
@@ -230,6 +230,30 @@ impl From<PurchasedApp> for FfiPurchasedApp {
             purchase_date_unix: app.purchase_date_unix,
             platforms,
             default_platform,
+        }
+    }
+}
+
+/// Purchased-apps list plus per-source diagnostics. `daap_count` /
+/// `commerce_count` are raw per-source row counts before merging;
+/// `commerce_error` is a sanitized summary (HTTP status + short body
+/// snippet, no credentials) when the Commerce source — the one carrying
+/// delisted apps — failed while DAAP still returned a list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPurchasedAppsResult {
+    pub apps: Vec<FfiPurchasedApp>,
+    pub daap_count: u32,
+    pub commerce_count: u32,
+    pub commerce_error: Option<String>,
+}
+
+impl From<PurchasesDiagnostics> for FfiPurchasedAppsResult {
+    fn from(diag: PurchasesDiagnostics) -> Self {
+        Self {
+            apps: diag.apps.into_iter().map(FfiPurchasedApp::from).collect(),
+            daap_count: u32::try_from(diag.daap_count).unwrap_or(u32::MAX),
+            commerce_count: u32::try_from(diag.commerce_count).unwrap_or(u32::MAX),
+            commerce_error: diag.commerce_error,
         }
     }
 }
@@ -621,5 +645,27 @@ impl FfiOtaServerHandle {
             })
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn purchased_apps_result_carries_diagnostics() {
+        let result = FfiPurchasedAppsResult::from(PurchasesDiagnostics {
+            apps: Vec::new(),
+            daap_count: 12,
+            commerce_count: 0,
+            commerce_error: Some("HTTP 404 Not Found: nope".into()),
+        });
+        assert_eq!(result.daap_count, 12);
+        assert_eq!(result.commerce_count, 0);
+        assert_eq!(
+            result.commerce_error.as_deref(),
+            Some("HTTP 404 Not Found: nope")
+        );
+        assert!(result.apps.is_empty());
     }
 }

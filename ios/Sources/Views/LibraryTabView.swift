@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension FfiPurchasedApp {
     func toFfiApp(platform: FfiPlatform) -> FfiApp {
@@ -30,6 +31,7 @@ struct LibraryTabView: View {
 
     @State private var filterQuery: String = ""
     @State private var selectedPlatformFilter: FfiPlatform?
+    @State private var showCommerceErrorDetails: Bool = false
 
     // Apple's DAAP purchase-history `aeSS` device mask never tags tvOS separately, so filtering
     // by `.appletv` here would always match 0 items (tvOS builds are chosen in AppDetailView).
@@ -99,6 +101,7 @@ struct LibraryTabView: View {
                 }
             }
             .onChange(of: store.account?.id) { _ in
+                showCommerceErrorDetails = false
                 if store.selectedTab == .library {
                     maybeAutoLoadPurchases()
                 }
@@ -109,6 +112,86 @@ struct LibraryTabView: View {
     private func maybeAutoLoadPurchases() {
         guard store.account != nil else { return }
         store.loadPurchasedApps(forceRefresh: false)
+    }
+
+    /// Small diagnostics line under the count header: how many entries came from the
+    /// DAAP purchase list vs the Commerce full history, plus an expandable warning
+    /// when the full-history leg failed. Hidden until a load has produced diagnostics.
+    @ViewBuilder
+    private func purchasesDiagnosticsView(
+        alignment: HorizontalAlignment = .leading
+    ) -> some View {
+        if let diagnostics = store.purchasesDiagnostics {
+            VStack(alignment: alignment, spacing: 4) {
+                Text(
+                    L10n.fmt(
+                        "library.diagnostics.summary",
+                        diagnostics.daapCount,
+                        diagnostics.commerceCount
+                    )
+                )
+                .font(.caption2)
+                .foregroundColor(.secondary)
+
+                if let commerceError = diagnostics.commerceError,
+                   !commerceError.isEmpty
+                {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showCommerceErrorDetails.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                            Text(L10n.tr("library.diagnostics.commerce_failed"))
+                                .multilineTextAlignment(
+                                    alignment == .center ? .center : .leading
+                                )
+                            Image(
+                                systemName: showCommerceErrorDetails
+                                    ? "chevron.up"
+                                    : "chevron.down"
+                            )
+                            .font(.caption2.weight(.semibold))
+                        }
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                    }
+                    .buttonStyle(.plain)
+
+                    if showCommerceErrorDetails {
+                        Text(commerceError)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(
+                                alignment == .center ? .center : .leading
+                            )
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Button {
+                            UIPasteboard.general.string = commerceError
+                            store.toast.show(
+                                L10n.tr("library.diagnostics.error_copied"),
+                                systemImage: "doc.on.doc"
+                            )
+                        } label: {
+                            Label(
+                                L10n.tr("library.diagnostics.copy_error"),
+                                systemImage: "doc.on.doc"
+                            )
+                            .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundColor(.accentColor)
+                    }
+                }
+            }
+            .frame(
+                maxWidth: .infinity,
+                alignment: alignment == .center ? .center : .leading
+            )
+        }
     }
 
     private var platformFilterBar: some View {
@@ -189,6 +272,10 @@ struct LibraryTabView: View {
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
+                    // Also surface diagnostics when both sources came back empty,
+                    // otherwise a failed full-history pull would be invisible here.
+                    purchasesDiagnosticsView(alignment: .center)
+                        .padding(.horizontal, 32)
                     Button(L10n.tr("common.refresh")) {
                         store.loadPurchasedApps(forceRefresh: true)
                     }
@@ -268,6 +355,7 @@ struct LibraryTabView: View {
                         Text(countTitle)
                             .font(.footnote.weight(.medium))
                             .foregroundColor(.secondary)
+                        purchasesDiagnosticsView()
                     }
                     .textCase(nil)
                     .padding(.bottom, 4)
@@ -284,6 +372,9 @@ struct LibraryTabView: View {
                     Text(countTitle)
                         .font(.footnote.weight(.medium))
                         .foregroundColor(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 4)
+                    purchasesDiagnosticsView()
                         .padding(.horizontal, 16)
                         .padding(.bottom, 4)
                 }

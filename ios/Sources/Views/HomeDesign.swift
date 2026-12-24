@@ -6,6 +6,7 @@ import UIKit
 /// Bottom floating capsule dock (Search / Downloads / Library / Account).
 /// Native Liquid Glass on iOS 26+, ultraThinMaterial fallback below.
 struct GlassDockBar: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var selection: RootTab
     var downloadsBadge: Int = 0
     var accountBadge: Bool = false
@@ -52,15 +53,25 @@ struct GlassDockBar: View {
                         .offset(x: 9, y: -5)
                 }
                 Text(L10n.tr(item.titleKey))
-                    .font(.caption2.weight(.medium))
+                    .font(.caption2.weight(isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundColor(.primary)
+            // Reference dock: selected item is a black capsule with white
+            // icon/text (darker than the translucent dock), unselected gray.
+            .foregroundColor(isSelected ? .white : .secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
             .background(
-                isSelected ? Color.primary.opacity(0.09) : Color.clear,
+                isSelected ? Color.black : Color.clear,
                 in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    isSelected && colorScheme == .dark
+                        ? Color.white.opacity(0.10)
+                        : Color.clear,
+                    lineWidth: 0.5
+                )
             )
             .contentShape(Capsule())
         }
@@ -77,30 +88,53 @@ struct GlassDockBar: View {
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(Color.red, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.85), lineWidth: 1))
         } else if tab == .account, accountBadge {
             Circle()
                 .fill(Color.red)
                 .frame(width: 9, height: 9)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1))
         }
     }
 }
 
 struct GlassCapsuleSurface: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var hairline: Color {
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
+    }
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .capsule)
+            content
+                .glassEffect(.regular, in: .capsule)
+                .overlay(Capsule().strokeBorder(hairline, lineWidth: 0.5))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 14, y: 6)
         } else if reduceTransparency {
             content
-                .background(Color(UIColor.secondarySystemBackground), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                .background(
+                    colorScheme == .dark
+                        ? Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255) // #2C2C2E
+                        : Color.white,
+                    in: Capsule()
+                )
+                .overlay(Capsule().strokeBorder(hairline, lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
         } else {
+            // Translucent dark-gray glass in dark mode (light: translucent
+            // white): a tint layer over the blur material, hairline stroke.
             content
+                .background(
+                    colorScheme == .dark
+                        ? Color.black.opacity(0.38)
+                        : Color.white.opacity(0.35),
+                    in: Capsule()
+                )
                 .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+                .overlay(Capsule().strokeBorder(hairline, lineWidth: 0.5))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 14, y: 6)
         }
     }
 }
@@ -121,13 +155,16 @@ struct HomeCard<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             colorScheme == .dark
-                ? Color(UIColor.secondarySystemBackground)
-                : Color(UIColor.systemBackground),
+                // Deep gray card on the black page; a touch lighter than
+                // #1C1C1E so the inset segmented track (#1C1C1E) and the
+                // outlined entry cards still read as inset surfaces.
+                ? Color(red: 35 / 255, green: 35 / 255, blue: 37 / 255) // #232325
+                : Color.white,
             in: shape
         )
         .overlay(
             shape.strokeBorder(
-                colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.03),
+                colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04),
                 lineWidth: 0.5
             )
         )

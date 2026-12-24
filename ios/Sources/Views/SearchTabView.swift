@@ -3,6 +3,7 @@ import SwiftUI
 struct SearchTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var query: String = ""
     @State private var results: [FfiApp] = []
@@ -42,6 +43,7 @@ struct SearchTabView: View {
         AdaptiveNavigationContainer {
             searchMainContent
                 .navigationTitle(L10n.tr("search.nav_title"))
+                .navigationBarTitleDisplayMode(.inline)
                 .searchable(
                     text: $query,
                     placement: .navigationBarDrawer(displayMode: .always),
@@ -268,7 +270,7 @@ struct SearchTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 6)
+            .padding(.top, 10)
             .padding(.bottom, 24)
         }
         .background(Color(UIColor.systemGroupedBackground))
@@ -286,11 +288,12 @@ struct SearchTabView: View {
                         .font(.subheadline.weight(.medium))
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
                 }
                 .foregroundColor(.primary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
-                .background(Color(UIColor.systemBackground), in: Capsule())
+                .background(Color(UIColor.systemGray5), in: Capsule())
             }
             .buttonStyle(.plain)
 
@@ -309,11 +312,12 @@ struct SearchTabView: View {
                         .font(.subheadline.weight(.medium))
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
                 }
                 .foregroundColor(.primary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
-                .background(Color(UIColor.systemBackground), in: Capsule())
+                .background(Color(UIColor.systemGray5), in: Capsule())
             }
 
             Spacer()
@@ -324,14 +328,14 @@ struct SearchTabView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L10n.tr("search.recent.title"))
-                    .font(.title3.weight(.bold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundColor(.secondary)
                 Spacer()
                 Button(L10n.tr("search.recent.clear")) {
                     recentTermsRaw = ""
                 }
                 .font(.subheadline)
-                .foregroundColor(.primary)
+                .foregroundColor(.secondary)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -343,14 +347,15 @@ struct SearchTabView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "magnifyingglass")
+                                    .font(.caption.weight(.semibold))
                                     .foregroundColor(.secondary)
                                 Text(term)
                                     .foregroundColor(.primary)
                             }
                             .font(.subheadline)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 11)
-                            .background(Color(UIColor.systemBackground), in: Capsule())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color(UIColor.systemGray5), in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -407,26 +412,39 @@ struct SearchTabView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 7) {
                 Image(systemName: systemImage)
                     .font(.title3.weight(.semibold))
                     .foregroundColor(color)
-                    .frame(width: 46, height: 46)
-                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .frame(width: 44, height: 44)
+                    .background(
+                        colorScheme == .dark
+                            ? Color(UIColor.systemGray5) // #2C2C2E icon square
+                            : color.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
                 Text(L10n.tr(titleKey))
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundColor(.primary)
+                    .lineLimit(1)
                 Text(L10n.tr(subtitleKey))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
             .padding(12)
+            .background(
+                colorScheme == .dark ? Color.black.opacity(0.22) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(color.opacity(0.35), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(
+                        color.opacity(colorScheme == .dark ? 0.55 : 0.45),
+                        lineWidth: 1
+                    )
             )
         }
         .buttonStyle(.plain)
@@ -445,33 +463,55 @@ struct SearchTabView: View {
 
             HStack(spacing: 0) {
                 ForEach(ChartKind.allCases) { kind in
+                    let isSelected = chartKind == kind
                     Button {
                         chartKind = kind
                         loadCharts()
                     } label: {
                         Text(L10n.tr(kind.titleKey))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundColor(.primary)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundColor(
+                                isSelected
+                                    ? (colorScheme == .dark ? Color.white : Color.primary)
+                                    : Color.secondary
+                            )
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
+                            .padding(.vertical, 8)
                             .background(
-                                chartKind == kind
-                                    ? Color(UIColor.systemBackground)
+                                isSelected
+                                    ? (colorScheme == .dark
+                                        ? Color(red: 99 / 255, green: 99 / 255, blue: 102 / 255) // #636366
+                                        : Color.white)
                                     : Color.clear,
                                 in: Capsule()
                             )
+                            .shadow(
+                                color: isSelected && colorScheme == .light
+                                    ? Color.black.opacity(0.10) : Color.clear,
+                                radius: 3, y: 1
+                            )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                 }
             }
             .padding(3)
-            .background(Color.secondary.opacity(0.12), in: Capsule())
+            .background(
+                colorScheme == .dark
+                    ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255) // #1C1C1E
+                    : Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255), // #F2F2F7
+                in: Capsule()
+            )
+            .animation(.easeInOut(duration: 0.2), value: chartKind)
 
             VStack(spacing: 0) {
                 ForEach(Array(chartApps.prefix(10).enumerated()), id: \.element.id) { index, app in
                     chartRow(rank: index + 1, app: app)
                     if index < min(chartApps.count, 10) - 1 {
-                        Divider().padding(.leading, 96)
+                        Rectangle()
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                            .frame(height: 0.5)
+                            .padding(.leading, 100)
                     }
                 }
             }
@@ -486,9 +526,9 @@ struct SearchTabView: View {
                 Image(systemName: "crown.fill")
                     .font(.subheadline)
                     .foregroundColor(crownColor(rank: rank))
-                    .frame(width: 22)
+                    .frame(width: 24)
 
-                AppArtworkView(urlString: app.artworkUrl, size: 54)
+                AppArtworkView(urlString: app.artworkUrl, size: 52)
                     .equatable()
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -509,9 +549,9 @@ struct SearchTabView: View {
                     .foregroundColor(.primary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(Color.secondary.opacity(0.13), in: Capsule())
+                    .background(Color(UIColor.systemGray5), in: Capsule())
             }
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -519,10 +559,10 @@ struct SearchTabView: View {
 
     private func crownColor(rank: Int) -> Color {
         switch rank {
-        case 1: return .yellow
-        case 2: return .gray
-        case 3: return .orange
-        default: return .secondary.opacity(0.5)
+        case 1: return Color(red: 1, green: 214 / 255, blue: 10 / 255) // gold #FFD60A
+        case 2: return Color(red: 199 / 255, green: 199 / 255, blue: 204 / 255) // silver #C7C7CC
+        case 3: return Color(red: 205 / 255, green: 127 / 255, blue: 50 / 255) // bronze #CD7F32
+        default: return .secondary.opacity(0.45)
         }
     }
 

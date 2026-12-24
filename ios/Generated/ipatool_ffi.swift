@@ -1508,6 +1508,14 @@ public protocol IpatoolCoreProtocol: AnyObject, Sendable {
     func listPurchasedApps() async throws  -> [FfiPurchasedApp]
     
     /**
+     * [`Self::list_purchased_apps`] plus per-source diagnostics
+     * (`daap_count` / `commerce_count` / `commerce_error`), so a Commerce
+     * failure that would silently drop delisted apps is visible in the UI
+     * instead of just returning a shorter list.
+     */
+    func listPurchasedAppsWithDiagnostics() async throws  -> FfiPurchasedAppsResult
+    
+    /**
      * Lists available historical external version identifiers for `app_id` on `platform`
      * (ordered newest-first). When `auto_purchase` is `true`, automatically claims a free
      * license first if needed.
@@ -1870,6 +1878,28 @@ open func listPurchasedApps()async throws  -> [FfiPurchasedApp]  {
             completeFunc: ffi_ipatool_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_ipatool_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeFfiPurchasedApp.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
+    /**
+     * [`Self::list_purchased_apps`] plus per-source diagnostics
+     * (`daap_count` / `commerce_count` / `commerce_error`), so a Commerce
+     * failure that would silently drop delisted apps is visible in the UI
+     * instead of just returning a shorter list.
+     */
+open func listPurchasedAppsWithDiagnostics()async throws  -> FfiPurchasedAppsResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_ipatool_ffi_fn_method_ipatoolcore_list_purchased_apps_with_diagnostics(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_ipatool_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_ipatool_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_ipatool_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeFfiPurchasedAppsResult_lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -2673,6 +2703,75 @@ public func FfiConverterTypeFfiPurchasedApp_lift(_ buf: RustBuffer) throws -> Ff
 #endif
 @Sendable public func FfiConverterTypeFfiPurchasedApp_lower(_ value: FfiPurchasedApp) -> RustBuffer {
     return FfiConverterTypeFfiPurchasedApp.lower(value)
+}
+
+
+/**
+ * Purchased-apps list plus per-source diagnostics. `daap_count` /
+ * `commerce_count` are raw per-source row counts before merging;
+ * `commerce_error` is a sanitized summary (HTTP status + short body
+ * snippet, no credentials) when the Commerce source — the one carrying
+ * delisted apps — failed while DAAP still returned a list.
+ */
+public struct FfiPurchasedAppsResult: Equatable, Hashable {
+    public var apps: [FfiPurchasedApp]
+    public var daapCount: UInt32
+    public var commerceCount: UInt32
+    public var commerceError: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(apps: [FfiPurchasedApp], daapCount: UInt32, commerceCount: UInt32, commerceError: String?) {
+        self.apps = apps
+        self.daapCount = daapCount
+        self.commerceCount = commerceCount
+        self.commerceError = commerceError
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiPurchasedAppsResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiPurchasedAppsResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiPurchasedAppsResult {
+        return
+            try FfiPurchasedAppsResult(
+                apps: FfiConverterSequenceTypeFfiPurchasedApp.read(from: &buf), 
+                daapCount: FfiConverterUInt32.read(from: &buf), 
+                commerceCount: FfiConverterUInt32.read(from: &buf), 
+                commerceError: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiPurchasedAppsResult, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeFfiPurchasedApp.write(value.apps, into: &buf)
+        FfiConverterUInt32.write(value.daapCount, into: &buf)
+        FfiConverterUInt32.write(value.commerceCount, into: &buf)
+        FfiConverterOptionString.write(value.commerceError, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiPurchasedAppsResult_lift(_ buf: RustBuffer) throws -> FfiPurchasedAppsResult {
+    return try FfiConverterTypeFfiPurchasedAppsResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiPurchasedAppsResult_lower(_ value: FfiPurchasedAppsResult) -> RustBuffer {
+    return FfiConverterTypeFfiPurchasedAppsResult.lower(value)
 }
 
 
@@ -4097,6 +4196,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_list_purchased_apps() != 22911) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_list_purchased_apps_with_diagnostics() != 18077) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_list_versions() != 44297) {

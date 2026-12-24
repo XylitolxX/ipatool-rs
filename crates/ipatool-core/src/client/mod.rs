@@ -49,6 +49,12 @@ impl SharedAmdState {
 
 pub struct AppleClient {
     http: reqwest::Client,
+    /// Same session/cookie jar as `http`, but never follows redirects, for
+    /// endpoints whose pod handshake must be followed manually so an
+    /// explicit `Cookie` header can be re-attached on every hop (reqwest
+    /// strips `Cookie` on cross-host redirects and then only re-adds
+    /// RFC 6265-matching jar cookies).
+    http_no_redirect: reqwest::Client,
     cookie_store: Arc<CookieStoreMutex>,
     machine: MachineIdentity,
     /// Where the SAP/ADI runtimes keep downloaded frameworks and the emulator;
@@ -84,23 +90,28 @@ impl AppleClient {
         let cache_dir = cache_dir.into();
         let adi_state_dir = cache_dir.join("adi-state");
 
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(std::time::Duration::from_secs(20))
-            .tcp_keepalive(std::time::Duration::from_secs(15))
-            .cookie_provider(cookie_store.clone())
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                let from_auth = attempt.previous().last().is_some_and(is_auth_endpoint);
-                if from_auth {
-                    attempt.stop()
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()?;
+        let build_http = |redirect: reqwest::redirect::Policy| {
+            reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .connect_timeout(std::time::Duration::from_secs(20))
+                .tcp_keepalive(std::time::Duration::from_secs(15))
+                .cookie_provider(cookie_store.clone())
+                .redirect(redirect)
+                .build()
+        };
+        let http = build_http(reqwest::redirect::Policy::custom(|attempt| {
+            let from_auth = attempt.previous().last().is_some_and(is_auth_endpoint);
+            if from_auth {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))?;
+        let http_no_redirect = build_http(reqwest::redirect::Policy::none())?;
 
         Ok(Self {
             http,
+            http_no_redirect,
             cookie_store,
             machine,
             cache_dir,
@@ -186,6 +197,27 @@ impl AppleClient {
 
     pub fn http(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// Client sharing this session's cookie jar that surfaces redirects
+    /// instead of following them (see the field documentation).
+    pub fn http_no_redirect(&self) -> &reqwest::Client {
+        &self.http_no_redirect
+    }
+
+    /// Explicit `Cookie` header value carrying every unexpired Apple cookie
+    /// in the jar, ignoring original domain/path scoping. Only attach this
+    /// to `*.apple.com` requests. See
+    /// [`cookie_jar::apple_cookie_header`] for why RFC 6265 matching alone
+    /// starves the Commerce purchase-history endpoint.
+    pub fn apple_cookie_header(&self) -> Option<String> {
+        cookie_jar::apple_cookie_header(&self.cookie_store)
+    }
+
+    /// Value of one unexpired Apple cookie in the jar (e.g. `itspod`),
+    /// regardless of the domain/path it was scoped to.
+    pub fn apple_cookie_value(&self, name: &str) -> Option<String> {
+        cookie_jar::apple_cookie_value(&self.cookie_store, name)
     }
 
     pub fn save_cookies(&self, path: &Path) -> Result<(), ClientError> {

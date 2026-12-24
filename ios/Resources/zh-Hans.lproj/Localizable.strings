@@ -55,6 +55,14 @@
 "account.signed_in.storefront_id" = "StoreFront ID";
 "account.signed_in.dsid" = "DSID";
 "account.signed_in.sign_out" = "退出登录";
+"account.avatar.title" = "头像";
+"account.avatar.change_button" = "更换头像";
+"account.avatar.restore_button" = "恢复默认头像";
+"account.avatar.custom_value" = "已自定义";
+"account.avatar.default_value" = "默认";
+"account.avatar.updated" = "头像已更新";
+"account.avatar.restored" = "已恢复默认头像";
+"account.avatar.save_failed" = "头像保存失败，请重试。";
 
 "account.accounts.section" = "全部账号 (%@)";
 "account.accounts.footer" = "轻点切换账号，左滑编辑别名或退出。";
@@ -150,6 +158,10 @@
 "library.no_filter_matches_title" = "无匹配结果";
 "library.no_filter_matches_subtitle" = "尝试清空关键词或切换平台筛选。";
 "library.count_header" = "共 %@ / %@ 个应用";
+"library.diagnostics.summary" = "已购 %@ 条 · 完整历史 %@ 条";
+"library.diagnostics.commerce_failed" = "完整历史拉取失败，点击查看";
+"library.diagnostics.copy_error" = "复制错误信息";
+"library.diagnostics.error_copied" = "已复制错误信息";
 "library.signed_out_title" = "登录后查看已购";
 "library.signed_out_subtitle" = "浏览并下载已购应用，包括已下架的旧版应用。";
 "library.go_to_account_button" = "去登录";

@@ -37,8 +37,8 @@ use records::{DownloadRegistry, now_unix};
 pub use types::{
     FfiAccountInfo, FfiApp, FfiCancelToken, FfiDownloadProgressCallback, FfiDownloadStage,
     FfiDownloadedIpa, FfiOtaEvent, FfiOtaEventCallback, FfiOtaServerHandle, FfiOtaSessionInfo,
-    FfiPackageFormat, FfiPlatform, FfiPurchasedApp, FfiStorefront, FfiVersionEntry, FfiVersionList,
-    FfiVersionMetadata,
+    FfiPackageFormat, FfiPlatform, FfiPurchasedApp, FfiPurchasedAppsResult, FfiStorefront,
+    FfiVersionEntry, FfiVersionList, FfiVersionMetadata,
 };
 
 uniffi::setup_scaffolding!();
@@ -666,25 +666,17 @@ impl IpatoolCore {
     /// storefronts (including delisted applications no longer searchable on the App Store),
     /// ordered newest purchase first.
     pub async fn list_purchased_apps(self: Arc<Self>) -> Result<Vec<FfiPurchasedApp>, FfiError> {
-        run_on_tokio(async move {
-            let (session, mut account) = self.require_active_session()?;
-            let mut attempt = 0;
+        run_on_tokio(async move { Ok(self.fetch_purchased_apps().await?.apps) }).await
+    }
 
-            let apps = loop {
-                match api::purchases::list_all_purchases(&session.client, &account).await {
-                    Ok(apps) => break apps,
-                    Err(e) if e.is_token_expired() && attempt + 1 < MAX_COMMERCE_RETRIES => {
-                        attempt += 1;
-                        account = self.refresh_session(&session, &account).await?;
-                    }
-                    Err(e) => return Err(FfiError::from(e)),
-                }
-            };
-            let _ = session.client.save_cookies(&session.cookie_path);
-
-            Ok(apps.into_iter().map(FfiPurchasedApp::from).collect())
-        })
-        .await
+    /// [`Self::list_purchased_apps`] plus per-source diagnostics
+    /// (`daap_count` / `commerce_count` / `commerce_error`), so a Commerce
+    /// failure that would silently drop delisted apps is visible in the UI
+    /// instead of just returning a shorter list.
+    pub async fn list_purchased_apps_with_diagnostics(
+        self: Arc<Self>,
+    ) -> Result<FfiPurchasedAppsResult, FfiError> {
+        run_on_tokio(async move { self.fetch_purchased_apps().await }).await
     }
 
     /// Lists available historical external version identifiers for `app_id` on `platform`
@@ -1463,6 +1455,30 @@ impl IpatoolCore {
                 }
             })
             .collect()
+    }
+
+    /// Purchased apps with diagnostics, refreshing the session and retrying
+    /// on token expiry (including a Commerce 401/403, which the core now
+    /// surfaces instead of silently degrading to the DAAP-only list).
+    async fn fetch_purchased_apps(&self) -> Result<FfiPurchasedAppsResult, FfiError> {
+        let (session, mut account) = self.require_active_session()?;
+        let mut attempt = 0;
+
+        let diag = loop {
+            match api::purchases::list_all_purchases_with_diagnostics(&session.client, &account)
+                .await
+            {
+                Ok(diag) => break diag,
+                Err(e) if e.is_token_expired() && attempt + 1 < MAX_COMMERCE_RETRIES => {
+                    attempt += 1;
+                    account = self.refresh_session(&session, &account).await?;
+                }
+                Err(e) => return Err(FfiError::from(e)),
+            }
+        };
+        let _ = session.client.save_cookies(&session.cookie_path);
+
+        Ok(FfiPurchasedAppsResult::from(diag))
     }
 
     fn ensure_session(&self, id: &AccountId) -> Result<(Arc<AccountSession>, Account), FfiError> {

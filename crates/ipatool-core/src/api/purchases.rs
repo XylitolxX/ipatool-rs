@@ -120,6 +120,26 @@ pub struct ListPurchasesOutput {
     pub apps: Vec<PurchasedApp>,
 }
 
+/// Result of [`list_all_purchases_with_diagnostics`]: the merged app list
+/// plus per-source counts and the Commerce source's failure, if any.
+///
+/// `daap_count` / `commerce_count` are the raw per-source row counts before
+/// merging/deduping, so a `commerce_count` of 0 with a `commerce_error`
+/// pinpoints the Commerce source (the one carrying delisted apps the DAAP
+/// catalog omits) instead of silently returning a shorter list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PurchasesDiagnostics {
+    pub apps: Vec<PurchasedApp>,
+    pub daap_count: usize,
+    pub commerce_count: usize,
+    /// Sanitized Commerce failure summary (HTTP status + short body snippet,
+    /// no credentials). `None` when Commerce succeeded — or when its failure
+    /// was a token expiry, which is returned as an error instead so callers
+    /// can refresh the session and retry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commerce_error: Option<String>,
+}
+
 /// Fetches, merges, and sorts (newest purchase first) all apps owned by `account`
 /// across mobile (`,34`) and Mac (`,13`) storefronts.
 ///
@@ -130,25 +150,76 @@ pub struct ListPurchasesOutput {
 /// unioned with Apple's Commerce Purchase History (`/commerce/account/purchases`,
 /// year by year back to 2008). Either source failing degrades to the other one
 /// instead of failing the whole list; only if both fail is the DAAP error returned
-/// (preserving the existing token-expired / re-login behaviour).
+/// (preserving the existing token-expired / re-login behaviour). The one
+/// exception is a Commerce token expiry (HTTP 401/403): that is returned as an
+/// error even when DAAP succeeded, so the caller can refresh the session and
+/// retry instead of silently serving a list missing every delisted app.
 pub async fn list_all_purchases(
     client: &AppleClient,
     account: &Account,
 ) -> Result<Vec<PurchasedApp>, ClientError> {
+    Ok(list_all_purchases_with_diagnostics(client, account)
+        .await?
+        .apps)
+}
+
+/// [`list_all_purchases`] plus per-source diagnostics; see
+/// [`PurchasesDiagnostics`].
+pub async fn list_all_purchases_with_diagnostics(
+    client: &AppleClient,
+    account: &Account,
+) -> Result<PurchasesDiagnostics, ClientError> {
     let (daap, commerce) = tokio::join!(
         list_all_purchases_at(client, account, PURCHASE_DAAP_BASE_URL, None),
         list_commerce_purchase_history(client, account),
     );
+    combine_purchase_sources(daap, commerce)
+}
+
+fn combine_purchase_sources(
+    daap: Result<Vec<PurchasedApp>, ClientError>,
+    commerce: Result<Vec<PurchasedApp>, ClientError>,
+) -> Result<PurchasesDiagnostics, ClientError> {
     match (daap, commerce) {
-        (Ok(daap_apps), Ok(commerce_apps)) => Ok(finalize_purchased_apps(daap_apps, commerce_apps)),
-        (Ok(daap_apps), Err(_)) => Ok(daap_apps),
+        (Ok(daap_apps), Ok(commerce_apps)) => Ok(PurchasesDiagnostics {
+            daap_count: daap_apps.len(),
+            commerce_count: commerce_apps.len(),
+            commerce_error: None,
+            apps: finalize_purchased_apps(daap_apps, commerce_apps),
+        }),
+        // A stale session must surface so the caller refreshes and retries;
+        // degrading to DAAP-only here is exactly how delisted apps vanished
+        // with no visible error.
+        (Ok(_), Err(e)) if e.is_token_expired() => Err(e),
+        (Ok(daap_apps), Err(e)) => Ok(PurchasesDiagnostics {
+            daap_count: daap_apps.len(),
+            commerce_count: 0,
+            commerce_error: Some(diagnostic_error_summary(&e)),
+            apps: daap_apps,
+        }),
         (Err(_), Ok(commerce_apps)) if !commerce_apps.is_empty() => {
+            let commerce_count = commerce_apps.len();
             let mut apps = merge_purchased_apps(commerce_apps);
             sort_purchased_apps_by_date(&mut apps);
-            Ok(apps)
+            Ok(PurchasesDiagnostics {
+                apps,
+                daap_count: 0,
+                commerce_count,
+                commerce_error: None,
+            })
         }
         (Err(e), _) => Err(e),
     }
+}
+
+/// One-line, credential-free summary of a source failure for diagnostics.
+/// Commerce errors already carry a sanitized status/body snippet; this only
+/// bounds the length and strips anything token-shaped that slipped through.
+fn diagnostic_error_summary(error: &ClientError) -> String {
+    sanitize_diagnostic_text(&error.to_string())
+        .chars()
+        .take(300)
+        .collect()
 }
 
 async fn list_all_purchases_at(
@@ -904,30 +975,57 @@ fn format_http_date(dt: OffsetDateTime) -> String {
 // account, including delisted / hidden apps that the DAAP catalog above no
 // longer returns. It is queried one calendar year at a time
 // (`range=<year>-all`, paginated with `page=N` until `is-complete`), back to
-// the App Store's first year. Authentication reuses the existing session:
-// `X-Dsid` + `X-Token` headers plus the client's persistent cookie jar
-// (which carries `itspod` and absorbs the 302 pod handshake cookies via
-// reqwest's redirect following).
+// the App Store's first year.
+//
+// Authentication is the fragile part. `X-Dsid` + `X-Token` alone are not
+// enough: the endpoint also wants the login session cookies
+// (`mz_at0-*` / `mz_at_ssl-*` / `itspod` / …). Those cookies are set by
+// `auth.itunes.apple.com` or a pod host, often host-only and/or scoped to a
+// non-`/` path, so reqwest's RFC 6265 cookie matching withholds them from
+// `p<nn>-buy.itunes.apple.com/commerce/...` — and, being session cookies,
+// they used to be dropped on save as well (see `client::cookie_jar`). The
+// request therefore carries an explicit `Cookie` header built from the
+// whole Apple cookie set, redirects are followed manually (max 4 hops) so
+// the header is re-attached after the cross-host pod handshake instead of
+// being stripped, a stale pod host (404 / 5xx / network error) falls back
+// to the bare `buy.itunes.apple.com`, and 401/403 map to token-expired so
+// the caller refreshes the session and retries.
 // ---------------------------------------------------------------------------
 
 const COMMERCE_FIRST_YEAR: i32 = 2008;
 const COMMERCE_YEAR_CONCURRENCY: usize = 6;
 const COMMERCE_MAX_PAGES_PER_YEAR: u32 = 1000;
 const COMMERCE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const COMMERCE_MAX_REDIRECTS: usize = 4;
+const COMMERCE_BARE_HOST: &str = "buy.itunes.apple.com";
 
-fn commerce_host(account: &Account) -> String {
-    match account.pod.as_deref().map(str::trim).filter(|p| {
-        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
-    }) {
+/// Normalizes a pod identifier (`"36"`, `"p36"`, `" 36 "`) to bare digits.
+fn normalize_pod(raw: Option<&str>) -> Option<String> {
+    let pod = raw?.trim().strip_prefix('p').unwrap_or(raw?.trim());
+    (!pod.is_empty() && pod.bytes().all(|b| b.is_ascii_digit())).then(|| pod.to_string())
+}
+
+fn commerce_host_for_pod(pod: Option<&str>) -> String {
+    match normalize_pod(pod) {
         Some(pod) => format!("p{pod}-buy.itunes.apple.com"),
-        None => "buy.itunes.apple.com".to_string(),
+        None => COMMERCE_BARE_HOST.to_string(),
+    }
+}
+
+/// Hosts to try for one page, in order: the account's pod host first, then
+/// the bare host as fallback when the pod is stale. Just the bare host when
+/// no pod is known.
+fn commerce_host_candidates(host: &str) -> Vec<String> {
+    if host == COMMERCE_BARE_HOST {
+        vec![host.to_string()]
+    } else {
+        vec![host.to_string(), COMMERCE_BARE_HOST.to_string()]
     }
 }
 
 fn commerce_url(host: &str, year: i32, page: Option<u32>) -> String {
-    let mut url = format!(
-        "https://{host}/commerce/account/purchases?isDeepLink=false&isJsonApiFormat=true"
-    );
+    let mut url =
+        format!("https://{host}/commerce/account/purchases?isDeepLink=false&isJsonApiFormat=true");
     if let Some(page) = page.filter(|p| *p > 0) {
         url.push_str(&format!("&page={page}"));
     }
@@ -940,13 +1038,20 @@ fn commerce_url(host: &str, year: i32, page: Option<u32>) -> String {
 /// The most recent year's first page runs alone so the pod/cookie handshake
 /// settles before the remaining years fan out in small concurrent batches.
 /// Individual year failures are tolerated as long as at least one year
-/// succeeds; an error is returned only when every year fails.
+/// succeeds; an error is returned only when every year fails (or the
+/// session token is rejected, which the caller must refresh first).
 async fn list_commerce_purchase_history(
     client: &AppleClient,
     account: &Account,
 ) -> Result<Vec<PurchasedApp>, ClientError> {
     let current_year = OffsetDateTime::now_utc().year();
-    list_commerce_purchase_history_at(client, account, &commerce_host(account), current_year).await
+    // Prefer the pod captured at login; fall back to the `itspod` cookie,
+    // which the pod handshake refreshes even when the stored account pod is
+    // missing or stale.
+    let pod = normalize_pod(account.pod.as_deref())
+        .or_else(|| normalize_pod(client.apple_cookie_value("itspod").as_deref()));
+    let host = commerce_host_for_pod(pod.as_deref());
+    list_commerce_purchase_history_at(client, account, &host, current_year).await
 }
 
 async fn list_commerce_purchase_history_at(
@@ -960,21 +1065,34 @@ async fn list_commerce_purchase_history_at(
         return Ok(Vec::new());
     };
 
-    let mut seen_order_ids = std::collections::HashSet::new();
-    let (mut apps, first_complete, first_new) =
-        fetch_commerce_page(client, account, host, first_year, None, &mut seen_order_ids).await?;
-    let mut any_success = true;
+    let mut apps = Vec::new();
+    let mut any_success = false;
     let mut last_error: Option<ClientError> = None;
-
-    // Remaining pages of the first year, then every older year.
     let mut work: Vec<CommerceYearWork> = Vec::new();
-    if !first_complete && first_new > 0 {
-        work.push(CommerceYearWork::RemainingPages {
-            year: first_year,
-            seen_order_ids,
-        });
+
+    // First page alone (pod/cookie handshake). A failure here used to abort
+    // the whole Commerce source; now only a token rejection does, and other
+    // years still get their chance.
+    let mut seen_order_ids = std::collections::HashSet::new();
+    match fetch_commerce_page(client, account, host, first_year, None, &mut seen_order_ids).await {
+        Ok((first_apps, first_complete, first_new)) => {
+            any_success = true;
+            apps.extend(first_apps);
+            if !first_complete && first_new > 0 {
+                work.push(CommerceYearWork::RemainingPages {
+                    year: first_year,
+                    seen_order_ids,
+                });
+            }
+        }
+        Err(e) if e.is_token_expired() => return Err(e),
+        Err(e) => last_error = Some(e),
     }
-    work.extend(rest_years.iter().map(|&year| CommerceYearWork::FullYear(year)));
+    work.extend(
+        rest_years
+            .iter()
+            .map(|&year| CommerceYearWork::FullYear(year)),
+    );
 
     for batch in work.chunks(COMMERCE_YEAR_CONCURRENCY) {
         let futures: Vec<_> = batch
@@ -987,6 +1105,7 @@ async fn list_commerce_purchase_history_at(
                     any_success = true;
                     apps.extend(year_apps);
                 }
+                Err(e) if e.is_token_expired() => return Err(e),
                 Err(e) => last_error = Some(e),
             }
         }
@@ -1030,14 +1149,8 @@ async fn fetch_commerce_year_work(
             year,
             seen_order_ids,
         } => {
-            fetch_commerce_remaining_pages(
-                client,
-                account,
-                host,
-                *year,
-                seen_order_ids.clone(),
-            )
-            .await
+            fetch_commerce_remaining_pages(client, account, host, *year, seen_order_ids.clone())
+                .await
         }
     }
 }
@@ -1062,8 +1175,10 @@ async fn fetch_commerce_remaining_pages(
     Ok(apps)
 }
 
-/// One commerce page with bounded retries on 429 / 5xx. Returns the parsed
-/// apps plus `(is_complete, new_invoice_count)` for pagination decisions.
+/// One commerce page. Tries the pod host first and falls back to the bare
+/// host when the pod looks stale (404 / 5xx / network error); a token
+/// rejection (401/403) never falls back, it surfaces for session refresh.
+/// Returns the parsed apps plus `(is_complete, new_invoice_count)`.
 async fn fetch_commerce_page(
     client: &AppleClient,
     account: &Account,
@@ -1072,44 +1187,237 @@ async fn fetch_commerce_page(
     page: Option<u32>,
     seen_order_ids: &mut std::collections::HashSet<String>,
 ) -> Result<(Vec<PurchasedApp>, bool, usize), ClientError> {
-    let url = commerce_url(host, year, page);
+    let candidates = commerce_host_candidates(host);
+    let mut last_error: Option<ClientError> = None;
+    for (index, candidate) in candidates.iter().enumerate() {
+        let is_last = index + 1 == candidates.len();
+        match fetch_commerce_page_from_host(client, account, candidate, year, page).await {
+            Ok(body) => return parse_commerce_page(&body, seen_order_ids),
+            Err(CommercePageError::Fallback(e)) if !is_last => {
+                tracing::debug!(
+                    host = candidate.as_str(),
+                    "commerce page failed on pod host, retrying bare host: {e}"
+                );
+                last_error = Some(e);
+            }
+            Err(CommercePageError::Fallback(e) | CommercePageError::Fatal(e)) => {
+                return Err(e);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        ClientError::UnexpectedResponse("commerce purchase history unavailable".into())
+    }))
+}
+
+/// Why one host attempt failed: `Fallback` means the bare host may still
+/// work (stale pod), `Fatal` means retrying another host will not help.
+enum CommercePageError {
+    Fallback(ClientError),
+    Fatal(ClientError),
+}
+
+/// Whether an HTTP status from a pod host should trigger the bare-host
+/// fallback. 401/403 are deliberately absent: those mean the session is
+/// stale, not the pod.
+fn commerce_status_falls_back(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::NOT_FOUND || status.is_server_error()
+}
+
+async fn fetch_commerce_page_from_host(
+    client: &AppleClient,
+    account: &Account,
+    host: &str,
+    year: i32,
+    page: Option<u32>,
+) -> Result<Vec<u8>, CommercePageError> {
     let mut attempt = 0u32;
-    let body = loop {
+    loop {
         attempt += 1;
-        let resp = client
-            .http()
+        match fetch_commerce_page_once(client, account, host, year, page).await {
+            Ok(body) => return Ok(body),
+            Err(CommerceAttemptError::RetryableStatus(status, summary)) if attempt < 3 => {
+                tracing::debug!(
+                    host,
+                    %status,
+                    attempt,
+                    "commerce page retryable status: {summary}"
+                );
+                let backoff = if attempt == 1 {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_millis(1500)
+                };
+                tokio::time::sleep(backoff).await;
+            }
+            Err(CommerceAttemptError::RetryableStatus(status, summary)) => {
+                let error = ClientError::UnexpectedResponse(format!(
+                    "commerce purchase history request returned {summary}"
+                ));
+                return Err(if commerce_status_falls_back(status) {
+                    CommercePageError::Fallback(error)
+                } else {
+                    CommercePageError::Fatal(error)
+                });
+            }
+            Err(CommerceAttemptError::Page(e)) => return Err(e),
+        }
+    }
+}
+
+enum CommerceAttemptError {
+    /// 429 / 5xx: worth a bounded retry on the same host first.
+    RetryableStatus(reqwest::StatusCode, String),
+    Page(CommercePageError),
+}
+
+/// One GET (plus manual redirect hops) against one host.
+async fn fetch_commerce_page_once(
+    client: &AppleClient,
+    account: &Account,
+    host: &str,
+    year: i32,
+    page: Option<u32>,
+) -> Result<Vec<u8>, CommerceAttemptError> {
+    let mut url = commerce_url(host, year, page);
+    for _hop in 0..=COMMERCE_MAX_REDIRECTS {
+        let mut req = client
+            .http_no_redirect()
             .get(&url)
             .timeout(COMMERCE_REQUEST_TIMEOUT)
             .header("Accept", "application/json")
             .header("Accept-Language", "en-us")
             .header("X-Dsid", &account.directory_services_id)
             .header("X-Apple-Store-Front", &account.store_front)
-            .header("X-Token", &account.password_token)
-            .send()
-            .await?;
-        let status = resp.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(ClientError::Store(StoreError::PasswordTokenExpired));
+            .header("X-Token", &account.password_token);
+        // Explicit cookie header: see the section comment. Rebuilt per hop
+        // so cookies absorbed from a redirect response are included.
+        // (reqwest only adds its own RFC 6265-matched header when none is
+        // present, and still absorbs every hop's Set-Cookie into the jar.)
+        if let Some(cookie) = client.apple_cookie_header() {
+            req = req.header(reqwest::header::COOKIE, cookie);
         }
-        if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
-            && attempt < 3
-        {
-            let backoff = if attempt == 1 {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_millis(1500)
+
+        let resp = req.send().await.map_err(|e| {
+            // Network-level failure on a pod host: the pod may be gone.
+            CommerceAttemptError::Page(CommercePageError::Fallback(ClientError::Http(e)))
+        })?;
+        let status = resp.status();
+
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let Some(location) = location else {
+                return Err(commerce_status_error(status, resp).await);
             };
-            tokio::time::sleep(backoff).await;
+            url = resolve_commerce_redirect(&url, &location)
+                .map_err(|e| CommerceAttemptError::Page(CommercePageError::Fatal(e)))?;
             continue;
         }
-        if status != reqwest::StatusCode::OK {
-            return Err(ClientError::UnexpectedResponse(format!(
-                "commerce purchase history request returned HTTP {status}"
+
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            // Stale token/cookies. Surface as token-expired so the FFI layer
+            // refreshes the session and retries, instead of silently
+            // degrading to the DAAP-only list.
+            let summary = commerce_response_summary(status, resp).await;
+            tracing::warn!(
+                host,
+                "commerce purchase history rejected session: {summary}"
+            );
+            return Err(CommerceAttemptError::Page(CommercePageError::Fatal(
+                ClientError::Store(StoreError::PasswordTokenExpired),
             )));
         }
-        break resp.bytes().await?;
-    };
-    parse_commerce_page(&body, seen_order_ids)
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            let summary = commerce_response_summary(status, resp).await;
+            return Err(CommerceAttemptError::RetryableStatus(status, summary));
+        }
+        if status != reqwest::StatusCode::OK {
+            return Err(commerce_status_error(status, resp).await);
+        }
+        return resp.bytes().await.map(|b| b.to_vec()).map_err(|e| {
+            CommerceAttemptError::Page(CommercePageError::Fallback(ClientError::Http(e)))
+        });
+    }
+    Err(CommerceAttemptError::Page(CommercePageError::Fatal(
+        ClientError::UnexpectedResponse(format!(
+            "commerce purchase history exceeded {COMMERCE_MAX_REDIRECTS} redirects"
+        )),
+    )))
+}
+
+/// Non-retryable HTTP failure, classified for pod fallback, with a sanitized
+/// status/body summary for diagnostics.
+async fn commerce_status_error(
+    status: reqwest::StatusCode,
+    resp: reqwest::Response,
+) -> CommerceAttemptError {
+    let summary = commerce_response_summary(status, resp).await;
+    let error = ClientError::UnexpectedResponse(format!(
+        "commerce purchase history request returned {summary}"
+    ));
+    CommerceAttemptError::Page(if commerce_status_falls_back(status) {
+        CommercePageError::Fallback(error)
+    } else {
+        CommercePageError::Fatal(error)
+    })
+}
+
+/// Resolves a redirect `Location` against the current URL, refusing to carry
+/// the session headers/cookies anywhere but an Apple HTTPS host.
+fn resolve_commerce_redirect(current: &str, location: &str) -> Result<String, ClientError> {
+    let base = url::Url::parse(current)
+        .map_err(|e| ClientError::UnexpectedResponse(format!("commerce redirect base URL: {e}")))?;
+    let next = base
+        .join(location)
+        .map_err(|e| ClientError::UnexpectedResponse(format!("commerce redirect URL: {e}")))?;
+    let host_ok = next
+        .host_str()
+        .is_some_and(|h| h == "apple.com" || h.ends_with(".apple.com"));
+    if next.scheme() != "https" || !host_ok {
+        return Err(ClientError::UnexpectedResponse(
+            "commerce purchase history redirect left Apple hosts; refusing to follow".into(),
+        ));
+    }
+    Ok(next.to_string())
+}
+
+/// `HTTP <status>: <first 200 chars of body, sanitized>` for diagnostics.
+async fn commerce_response_summary(status: reqwest::StatusCode, resp: reqwest::Response) -> String {
+    let body = resp.bytes().await.unwrap_or_default();
+    format!(
+        "HTTP {status}: {}",
+        sanitize_diagnostic_text(&String::from_utf8_lossy(&body))
+            .chars()
+            .take(200)
+            .collect::<String>()
+    )
+}
+
+/// Collapses whitespace/control characters and redacts token-shaped runs
+/// (long alphanumeric strings, long digit runs such as a DSID, and anything
+/// containing `@`) so error summaries can be shown/logged safely.
+fn sanitize_diagnostic_text(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|word| {
+            let core = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '@');
+            let long_token = core.len() >= 24
+                && core.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'-' | b'_' | b'.' | b'=' | b'+' | b'/')
+                });
+            let long_digits = core.len() >= 10 && core.bytes().all(|b| b.is_ascii_digit());
+            if core.contains('@') || long_token || long_digits {
+                "[redacted]".to_string()
+            } else {
+                word.chars().filter(|c| !c.is_control()).collect()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn commerce_str(value: Option<&serde_json::Value>) -> String {
@@ -1131,8 +1439,7 @@ fn commerce_platforms(kind: &str) -> Option<Vec<Platform>> {
     }
     let is_app = matches!(
         normalized.as_str(),
-        "ios app" | "ipad app" | "mac app" | "apple tv app" | "tvos app" | "universal app"
-            | "app"
+        "ios app" | "ipad app" | "mac app" | "apple tv app" | "tvos app" | "universal app" | "app"
     ) || normalized.ends_with(" app");
     if !is_app {
         return None;
@@ -1187,8 +1494,11 @@ fn parse_commerce_page(
             continue;
         }
         new_invoices += 1;
-        let invoice_date =
-            commerce_str(invoice.get("invoice-date").or_else(|| invoice.get("invoiceDate")));
+        let invoice_date = commerce_str(
+            invoice
+                .get("invoice-date")
+                .or_else(|| invoice.get("invoiceDate")),
+        );
         let Some(items) = invoice.get("items").and_then(serde_json::Value::as_array) else {
             continue;
         };
@@ -1211,10 +1521,15 @@ fn parse_commerce_page(
             if name.is_empty() {
                 name = format!("App {id}");
             }
-            let item_date =
-                commerce_str(item.get("purchase-date").or_else(|| item.get("purchaseDate")));
-            let purchase_date_unix =
-                parse_commerce_date(if item_date.is_empty() { &invoice_date } else { &item_date });
+            let item_date = commerce_str(
+                item.get("purchase-date")
+                    .or_else(|| item.get("purchaseDate")),
+            );
+            let purchase_date_unix = parse_commerce_date(if item_date.is_empty() {
+                &invoice_date
+            } else {
+                &item_date
+            });
             let purchase_date = purchase_date_unix
                 .and_then(|ts| OffsetDateTime::from_unix_timestamp(ts).ok())
                 .map(format_iso8601_utc);
@@ -1280,7 +1595,10 @@ fn parse_commerce_date(raw: &str) -> Option<i64> {
         .map(|idx| idx as i64 + 1)?;
     // Remaining numbers are day and year in some order; the year is the
     // four-digit one.
-    let year = numbers.iter().copied().find(|n| (2000..=2100).contains(n))?;
+    let year = numbers
+        .iter()
+        .copied()
+        .find(|n| (2000..=2100).contains(n))?;
     let day = numbers
         .iter()
         .copied()
@@ -1712,11 +2030,20 @@ mod tests {
         assert_eq!(ids, vec![111, 333, 444]);
         assert_eq!(apps[0].name, "Nocta");
         assert_eq!(apps[0].platforms, vec![Platform::IPhone, Platform::IPad]);
-        assert_eq!(apps[0].purchase_date.as_deref(), Some("2026-11-19T00:00:00Z"));
+        assert_eq!(
+            apps[0].purchase_date.as_deref(),
+            Some("2026-11-19T00:00:00Z")
+        );
         assert_eq!(apps[1].platforms, vec![Platform::MacOS]);
-        assert_eq!(apps[1].purchase_date.as_deref(), Some("2020-01-02T03:04:05Z"));
+        assert_eq!(
+            apps[1].purchase_date.as_deref(),
+            Some("2020-01-02T03:04:05Z")
+        );
         assert_eq!(apps[2].platforms, vec![Platform::AppleTV]);
-        assert_eq!(apps[2].purchase_date.as_deref(), Some("2019-05-06T00:00:00Z"));
+        assert_eq!(
+            apps[2].purchase_date.as_deref(),
+            Some("2019-05-06T00:00:00Z")
+        );
 
         // Same page again: every invoice is a duplicate, nothing new.
         let (apps2, _, new2) = parse_commerce_page(page.as_bytes(), &mut seen).unwrap();
@@ -1788,8 +2115,13 @@ mod tests {
         assert_eq!(merged[0].purchase_date_unix, Some(1_795_046_400));
         assert_eq!(merged[1].id, 999);
         // Commerce-only delisted app is findable under the iPhone filter.
-        let filtered =
-            filter_and_paginate_purchases(&merged, Some(Platform::IPhone), Some("delisted"), 1, None);
+        let filtered = filter_and_paginate_purchases(
+            &merged,
+            Some(Platform::IPhone),
+            Some("delisted"),
+            1,
+            None,
+        );
         assert_eq!(filtered.total_count, 1);
         assert_eq!(filtered.apps[0].id, 999);
     }
@@ -1804,5 +2136,152 @@ mod tests {
             commerce_url("p35-buy.itunes.apple.com", 2015, Some(3)),
             "https://p35-buy.itunes.apple.com/commerce/account/purchases?isDeepLink=false&isJsonApiFormat=true&page=3&range=2015-all"
         );
+    }
+
+    #[test]
+    fn commerce_pod_hosts_and_bare_fallback_candidates() {
+        assert_eq!(
+            commerce_host_for_pod(Some("36")),
+            "p36-buy.itunes.apple.com"
+        );
+        assert_eq!(
+            commerce_host_for_pod(Some("p36")),
+            "p36-buy.itunes.apple.com"
+        );
+        assert_eq!(
+            commerce_host_for_pod(Some(" 36 ")),
+            "p36-buy.itunes.apple.com"
+        );
+        assert_eq!(commerce_host_for_pod(Some("")), "buy.itunes.apple.com");
+        assert_eq!(commerce_host_for_pod(Some("36x")), "buy.itunes.apple.com");
+        assert_eq!(commerce_host_for_pod(None), "buy.itunes.apple.com");
+
+        // Stale pod falls back to the bare host; bare host stands alone.
+        assert_eq!(
+            commerce_host_candidates("p36-buy.itunes.apple.com"),
+            vec!["p36-buy.itunes.apple.com", "buy.itunes.apple.com"]
+        );
+        assert_eq!(
+            commerce_host_candidates("buy.itunes.apple.com"),
+            vec!["buy.itunes.apple.com"]
+        );
+
+        // Only stale-pod statuses fall back; auth rejections must not.
+        assert!(commerce_status_falls_back(reqwest::StatusCode::NOT_FOUND));
+        assert!(commerce_status_falls_back(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        ));
+        assert!(!commerce_status_falls_back(reqwest::StatusCode::FORBIDDEN));
+        assert!(!commerce_status_falls_back(
+            reqwest::StatusCode::UNAUTHORIZED
+        ));
+        assert!(!commerce_status_falls_back(
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        ));
+    }
+
+    #[test]
+    fn commerce_redirects_stay_on_apple_https_hosts() {
+        let current = commerce_url("buy.itunes.apple.com", 2026, None);
+        assert_eq!(
+            resolve_commerce_redirect(
+                &current,
+                "https://p36-buy.itunes.apple.com/commerce/account/purchases?range=2026-all"
+            )
+            .unwrap(),
+            "https://p36-buy.itunes.apple.com/commerce/account/purchases?range=2026-all"
+        );
+        assert!(resolve_commerce_redirect(&current, "/commerce/account/purchases").is_ok());
+        // Session headers/cookies must never follow a redirect off Apple.
+        assert!(resolve_commerce_redirect(&current, "https://evil.example.com/x").is_err());
+        assert!(resolve_commerce_redirect(&current, "http://p36-buy.itunes.apple.com/x").is_err());
+        assert!(
+            resolve_commerce_redirect(&current, "https://buy.itunes.apple.com.evil.com/x").is_err()
+        );
+    }
+
+    #[test]
+    fn diagnostic_summaries_redact_tokens_dsids_and_emails() {
+        let summary = sanitize_diagnostic_text(
+            "denied for user@example.com dsid 12345678901 token abcdefghijklmnopqrstuvwxyz0123456789\nretry",
+        );
+        assert_eq!(
+            summary,
+            "denied for [redacted] dsid [redacted] token [redacted] retry"
+        );
+        assert_eq!(
+            sanitize_diagnostic_text("  HTTP   404\tNot Found  "),
+            "HTTP 404 Not Found"
+        );
+    }
+
+    fn diag_app(id: i64) -> PurchasedApp {
+        PurchasedApp {
+            id,
+            bundle_id: String::new(),
+            name: format!("App {id}"),
+            version: None,
+            artwork_url: None,
+            purchase_date: None,
+            purchase_date_unix: None,
+            platforms: vec![Platform::IPhone],
+        }
+    }
+
+    #[test]
+    fn combine_sources_reports_counts_and_commerce_error() {
+        let ok =
+            combine_purchase_sources(Ok(vec![diag_app(1)]), Ok(vec![diag_app(1), diag_app(2)]))
+                .unwrap();
+        assert_eq!(ok.daap_count, 1);
+        assert_eq!(ok.commerce_count, 2);
+        assert_eq!(ok.commerce_error, None);
+        assert_eq!(ok.apps.len(), 2);
+
+        // Non-auth Commerce failure degrades to DAAP but is now visible.
+        let degraded = combine_purchase_sources(
+            Ok(vec![diag_app(1)]),
+            Err(ClientError::UnexpectedResponse(
+                "commerce purchase history request returned HTTP 404 Not Found: nope".into(),
+            )),
+        )
+        .unwrap();
+        assert_eq!(degraded.apps.len(), 1);
+        assert_eq!(degraded.commerce_count, 0);
+        assert!(
+            degraded
+                .commerce_error
+                .as_deref()
+                .is_some_and(|e| e.contains("404")),
+            "{:?}",
+            degraded.commerce_error
+        );
+
+        // Commerce token expiry surfaces for session refresh even though
+        // DAAP succeeded.
+        let expired = combine_purchase_sources(
+            Ok(vec![diag_app(1)]),
+            Err(ClientError::Store(StoreError::PasswordTokenExpired)),
+        )
+        .unwrap_err();
+        assert!(expired.is_token_expired());
+
+        // DAAP failure with Commerce rows still lists the delisted apps.
+        let commerce_only = combine_purchase_sources(
+            Err(ClientError::UnexpectedResponse("daap down".into())),
+            Ok(vec![diag_app(7)]),
+        )
+        .unwrap();
+        assert_eq!(commerce_only.daap_count, 0);
+        assert_eq!(commerce_only.commerce_count, 1);
+        assert_eq!(commerce_only.apps[0].id, 7);
+
+        // Both failing returns the DAAP error (existing re-login behaviour).
+        let both = combine_purchase_sources(
+            Err(ClientError::Store(StoreError::PasswordTokenExpired)),
+            Err(ClientError::UnexpectedResponse("commerce down".into())),
+        )
+        .unwrap_err();
+        assert!(both.is_token_expired());
     }
 }
