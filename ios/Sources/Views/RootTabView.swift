@@ -44,32 +44,27 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        TabView(selection: $store.selectedTab) {
-            searchTabContent
-                .tabItem {
-                    Label(L10n.tr("tab.search"), systemImage: "magnifyingglass")
+        ZStack(alignment: .bottom) {
+            Group {
+                switch store.selectedTab {
+                case .search:
+                    searchTabContent
+                case .downloads:
+                    DownloadsTabView()
+                case .library:
+                    LibraryTabView()
+                case .account:
+                    AccountTabView()
                 }
-                .tag(RootTab.search)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, 78)
 
-            LibraryTabView()
-                .tabItem {
-                    Label(L10n.tr("tab.library"), systemImage: "books.vertical")
-                }
-                .tag(RootTab.library)
-
-            DownloadsTabView()
-                .tabItem {
-                    Label(L10n.tr("tab.downloads"), systemImage: "arrow.down.circle")
-                }
-                .badge(downloads.activeDownloads.count)
-                .tag(RootTab.downloads)
-
-            AccountTabView()
-                .tabItem {
-                    Label(L10n.tr("tab.account"), systemImage: "person.crop.circle")
-                }
-                .badge(updateChecker.hasUnseenUpdate ? L10n.tr("tab.account.update_badge") : nil)
-                .tag(RootTab.account)
+            GlassDockBar(
+                selection: $store.selectedTab,
+                downloadsBadge: downloads.activeDownloads.count,
+                accountBadge: updateChecker.hasUnseenUpdate
+            )
         }
         .overlay(alignment: .top) {
             ToastBannerOverlay(toast: store.toast)

@@ -11,6 +11,14 @@ struct SearchTabView: View {
     @State private var hasSearched: Bool = false
     @State private var showStorefrontPicker: Bool = false
     @State private var searchTask: Task<Void, Never>?
+    @State private var chartKind: ChartKind = .free
+    @State private var chartApps: [ChartApp] = []
+    @State private var chartGenreId: Int?
+    @AppStorage("search.recentTerms") private var recentTermsRaw: String = ""
+
+    private var recentTerms: [String] {
+        recentTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
 
     init() {}
 
@@ -42,15 +50,6 @@ struct SearchTabView: View {
                 .onSubmit(of: .search) {
                     performSearch()
                 }
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button {
-                            showStorefrontPicker = true
-                        } label: {
-                            storefrontToolbarLabel
-                        }
-                    }
-                }
                 .sheet(isPresented: $showStorefrontPicker) {
                     StorefrontPickerSheet(
                         selectedCountry: $store.selectedCountry,
@@ -58,6 +57,7 @@ struct SearchTabView: View {
                     )
                 }
                 .onChange(of: store.selectedCountry) { _ in
+                    loadCharts()
                     if hasSearched && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         results = []
                         performSearch()
@@ -112,6 +112,8 @@ struct SearchTabView: View {
                 }
                 .padding(.vertical, 20)
             }
+        } else if results.isEmpty && !hasSearched {
+            homeContent
         } else if results.isEmpty {
             placeholderWithPlatformBar {
                 emptyPlaceholderContent
@@ -248,10 +250,328 @@ struct SearchTabView: View {
         .padding(.vertical, 20)
     }
 
+    // MARK: - Home (reference layout)
+
+    private var homeContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                selectorCapsules
+
+                if !recentTerms.isEmpty {
+                    recentSearchesSection
+                }
+
+                appStoreCard
+
+                if !chartApps.isEmpty {
+                    chartCard
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 24)
+        }
+        .background(Color(UIColor.systemGroupedBackground))
+        .onAppear { loadCharts() }
+    }
+
+    private var selectorCapsules: some View {
+        HStack(spacing: 10) {
+            Button {
+                showStorefrontPicker = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "globe")
+                    Text(Formatters.countryDisplayName(store.selectedCountry))
+                        .font(.subheadline.weight(.medium))
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundColor(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(Color(UIColor.systemBackground), in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                ForEach(FfiPlatform.allPlatforms, id: \.self) { platform in
+                    Button {
+                        store.selectedPlatform = platform
+                    } label: {
+                        Label(platform.localizedTitle, systemImage: platform.systemImageName)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: store.selectedPlatform.systemImageName)
+                    Text(store.selectedPlatform.localizedTitle)
+                        .font(.subheadline.weight(.medium))
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundColor(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(Color(UIColor.systemBackground), in: Capsule())
+            }
+
+            Spacer()
+        }
+    }
+
+    private var recentSearchesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(L10n.tr("search.recent.title"))
+                    .font(.title3.weight(.bold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button(L10n.tr("search.recent.clear")) {
+                    recentTermsRaw = ""
+                }
+                .font(.subheadline)
+                .foregroundColor(.primary)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(recentTerms, id: \.self) { term in
+                        Button {
+                            query = term
+                            performSearch()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundColor(.secondary)
+                                Text(term)
+                                    .foregroundColor(.primary)
+                            }
+                            .font(.subheadline)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .background(Color(UIColor.systemBackground), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var appStoreCard: some View {
+        HomeCard {
+            Text(verbatim: "App Store")
+                .font(.title2.weight(.bold))
+
+            HStack(spacing: 12) {
+                storeEntryCard(
+                    titleKey: "search.store.today",
+                    subtitleKey: "search.store.today_subtitle",
+                    systemImage: "sparkles",
+                    color: .purple
+                ) {
+                    chartGenreId = nil
+                    chartKind = .free
+                    loadCharts()
+                }
+                storeEntryCard(
+                    titleKey: "search.store.apps",
+                    subtitleKey: "search.store.apps_subtitle",
+                    systemImage: "square.grid.2x2.fill",
+                    color: .blue
+                ) {
+                    chartGenreId = nil
+                    chartKind = .paid
+                    loadCharts()
+                }
+                storeEntryCard(
+                    titleKey: "search.store.games",
+                    subtitleKey: "search.store.games_subtitle",
+                    systemImage: "gamecontroller.fill",
+                    color: .pink
+                ) {
+                    chartGenreId = 6014
+                    chartKind = .free
+                    loadCharts()
+                }
+            }
+        }
+    }
+
+    private func storeEntryCard(
+        titleKey: String,
+        subtitleKey: String,
+        systemImage: String,
+        color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.title3.weight(.semibold))
+                    .foregroundColor(color)
+                    .frame(width: 46, height: 46)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                Text(L10n.tr(titleKey))
+                    .font(.headline)
+                    .foregroundColor(.primary)
+                Text(L10n.tr(subtitleKey))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(color.opacity(0.35), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var chartCard: some View {
+        HomeCard {
+            HStack {
+                Text(L10n.tr("search.chart.title"))
+                    .font(.title2.weight(.bold))
+                Spacer()
+                Text(L10n.tr("search.chart.view_all"))
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+
+            HStack(spacing: 0) {
+                ForEach(ChartKind.allCases) { kind in
+                    Button {
+                        chartKind = kind
+                        loadCharts()
+                    } label: {
+                        Text(L10n.tr(kind.titleKey))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(
+                                chartKind == kind
+                                    ? Color(UIColor.systemBackground)
+                                    : Color.clear,
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Color.secondary.opacity(0.12), in: Capsule())
+
+            VStack(spacing: 0) {
+                ForEach(Array(chartApps.prefix(10).enumerated()), id: \.element.id) { index, app in
+                    chartRow(rank: index + 1, app: app)
+                    if index < min(chartApps.count, 10) - 1 {
+                        Divider().padding(.leading, 96)
+                    }
+                }
+            }
+        }
+    }
+
+    private func chartRow(rank: Int, app: ChartApp) -> some View {
+        NavigationLink {
+            LazyView(AppDetailView(app: ffiApp(from: app)))
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "crown.fill")
+                    .font(.subheadline)
+                    .foregroundColor(crownColor(rank: rank))
+                    .frame(width: 22)
+
+                AppArtworkView(urlString: app.artworkUrl, size: 54)
+                    .equatable()
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(app.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(app.genre)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(L10n.tr("search.chart.view"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.secondary.opacity(0.13), in: Capsule())
+            }
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func crownColor(rank: Int) -> Color {
+        switch rank {
+        case 1: return .yellow
+        case 2: return .gray
+        case 3: return .orange
+        default: return .secondary.opacity(0.5)
+        }
+    }
+
+    private func ffiApp(from chart: ChartApp) -> FfiApp {
+        FfiApp(
+            id: chart.id,
+            bundleId: chart.bundleId,
+            name: chart.name,
+            version: nil,
+            price: -1,
+            currency: nil,
+            formattedPrice: nil,
+            sellerName: nil,
+            artworkUrl: chart.artworkUrl,
+            description: nil,
+            releaseNotes: nil,
+            fileSizeBytes: nil,
+            minimumOsVersion: nil,
+            primaryGenre: chart.genre,
+            averageRating: nil,
+            currentVersionReleaseDate: nil,
+            platform: store.selectedPlatform
+        )
+    }
+
+    private func loadCharts() {
+        let kind = chartKind
+        let country = store.selectedCountry
+        let genre = chartGenreId
+        Task {
+            let apps = await ChartService.fetch(kind: kind, country: country, genreId: genre)
+            guard kind == chartKind, country == store.selectedCountry, genre == chartGenreId else {
+                return
+            }
+            chartApps = apps
+        }
+    }
+
+    private func recordRecentTerm(_ term: String) {
+        var terms = recentTerms.filter { $0 != term }
+        terms.insert(term, at: 0)
+        recentTermsRaw = terms.prefix(12).joined(separator: "\n")
+    }
+
     private func performSearch() {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let core = store.core else { return }
 
+        recordRecentTerm(trimmed)
         searchTask?.cancel()
         isSearching = true
         errorMessage = nil

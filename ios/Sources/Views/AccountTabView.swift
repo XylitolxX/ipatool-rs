@@ -237,7 +237,6 @@ struct AccountTabView: View {
 
             if let account = store.account {
                 signedInSection(account)
-                allAccountsSection(activeId: account.id)
             } else if !store.accounts.isEmpty {
                 allAccountsSection(activeId: nil)
             } else if !initialSignIn.isAwaitingAliasRetry {
@@ -249,6 +248,10 @@ struct AccountTabView: View {
             }
 
             settingsSection
+
+            if store.account != nil {
+                signOutSection
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle(L10n.tr("account.nav_title"))
@@ -280,49 +283,82 @@ struct AccountTabView: View {
     }
 
     private func signedInSection(_ account: FfiAccountInfo) -> some View {
-        Section(L10n.tr("account.signed_in.section")) {
-            HStack(alignment: .center, spacing: 12) {
-                profileAvatar(for: account)
-                VStack(alignment: .leading, spacing: 3) {
-                    AdaptivePairStack(spacing: 6) {
-                        Text(account.name)
-                            .font(.headline)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } second: {
-                        Text(L10n.tr("account.signed_in.active_badge"))
-                            .font(.caption2.weight(.bold))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.16))
-                            .foregroundColor(.green)
-                            .clipShape(Capsule())
-                    }
+        Section {
+            HStack(alignment: .center, spacing: 16) {
+                profileAvatar(for: account, size: 68)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(account.name.isEmpty ? account.email : account.name)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
                     Text(account.email)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    Text(
+                        L10n.fmt(
+                            "account.signed_in.storefront_region_value",
+                            account.countryCode.uppercased()
+                        )
+                    )
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
                 }
+                Spacer(minLength: 4)
+                Text(L10n.tr("account.signed_in.active_badge"))
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.green.opacity(0.16), in: Capsule())
+                    .foregroundColor(.green)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 8)
 
-            infoRow(
-                title: L10n.tr("account.signed_in.storefront_region"),
-                value: Formatters.countryDisplayName(account.countryCode)
-            )
+            NavigationLink {
+                List {
+                    allAccountsSection(activeId: account.id)
+                }
+                .listStyle(.insetGrouped)
+                .navigationTitle(L10n.tr("account.accounts.switch_title"))
+                .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "person.2")
+                        .font(.body)
+                        .frame(width: 26)
+                    Text(L10n.tr("account.accounts.switch_title"))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Text("\(max(store.accounts.count - 1, 0))")
+                        .foregroundColor(.secondary)
+                }
+                .padding(.vertical, 4)
+            }
+
+            Button {
+                activeSheet = .addAccount
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        .frame(width: 26)
+                    Text(L10n.tr("account.accounts.add_button"))
+                        .foregroundColor(.primary)
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+            }
 
             Button {
                 activeSheet = .editAlias(account)
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 14) {
+                    Image(systemName: "tag")
+                        .font(.body)
+                        .frame(width: 26)
                     Text(L10n.tr("account.signed_in.alias"))
                         .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Spacer(minLength: 8)
+                    Spacer()
                     Text(account.alias ?? L10n.tr("account.signed_in.alias_none"))
                         .font(
                             account.alias != nil
@@ -335,20 +371,25 @@ struct AccountTabView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundColor(Color(UIColor.tertiaryLabel))
                 }
-            }
-
-            Button(role: .destructive) {
-                store.signOut()
-            } label: {
-                HStack {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
-                    Text(L10n.tr("account.signed_in.sign_out"))
-                }
+                .padding(.vertical, 4)
             }
         }
     }
 
-    private func profileAvatar(for account: FfiAccountInfo) -> some View {
+    private var signOutSection: some View {
+        Section {
+            Button(role: .destructive) {
+                store.signOut()
+            } label: {
+                Text(L10n.tr("account.signed_in.sign_out"))
+                    .font(.body.weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func profileAvatar(for account: FfiAccountInfo, size: CGFloat = 42) -> some View {
         let initial = account.name
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .first
@@ -366,7 +407,7 @@ struct AccountTabView: View {
                     .foregroundColor(.accentColor)
             }
         }
-        .frame(width: 42, height: 42)
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
@@ -473,7 +514,31 @@ struct AccountTabView: View {
     }
 
     private var settingsSection: some View {
-        Section(L10n.tr("account.settings.section")) {
+        Section {
+            Button {
+                store.selectedTab = .library
+            } label: {
+                settingsRowLabel(
+                    title: L10n.tr("tab.library"),
+                    value: nil,
+                    icon: "bag.fill",
+                    color: .purple
+                )
+            }
+
+            Button {
+                store.selectedTab = .downloads
+            } label: {
+                settingsRowLabel(
+                    title: L10n.tr("tab.downloads"),
+                    value: downloads.activeDownloads.isEmpty
+                        ? nil
+                        : "\(downloads.activeDownloads.count)",
+                    icon: "arrow.down.circle.fill",
+                    color: .blue
+                )
+            }
+
             NavigationLink {
                 LazyView(InstallSettingsView())
             } label: {

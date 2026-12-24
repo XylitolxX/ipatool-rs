@@ -122,7 +122,7 @@
 "account.2fa.submit_button" = "Verify";
 
 /* Search Tab & Storefront Picker */
-"search.nav_title" = "App Store";
+"search.nav_title" = "Search";
 "search.prompt" = "App name or Bundle ID";
 "search.loading_platform" = "Searching %@ (%@)…";
 "search.platform_selector_accessibility" = "Target Platform";
@@ -313,3 +313,20 @@
 "terms.toast.accepted" = "Accepted App Store terms";
 "terms.error.still_required" = "App Store terms still need to be accepted. Try in the App Store app.";
 "terms.error.accept_failed" = "Could not accept App Store terms: %@";
+
+"search.recent.title" = "Recent Searches";
+"search.recent.clear" = "Clear";
+"search.store.today" = "Today";
+"search.store.today_subtitle" = "Boost productivity";
+"search.store.apps" = "Apps";
+"search.store.apps_subtitle" = "Handpicked apps";
+"search.store.games" = "Games";
+"search.store.games_subtitle" = "Play the best";
+"search.chart.title" = "Charts";
+"search.chart.view_all" = "View All";
+"search.chart.free" = "Free";
+"search.chart.paid" = "Paid";
+"search.chart.grossing" = "Top Grossing";
+"search.chart.view" = "View";
+"account.accounts.switch_title" = "Switch Account";
+"account.signed_in.storefront_region_value" = "Store region: %@";

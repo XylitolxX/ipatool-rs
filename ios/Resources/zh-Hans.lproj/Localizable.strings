@@ -122,7 +122,7 @@
 "account.2fa.submit_button" = "验证";
 
 /* Search Tab & Storefront Picker */
-"search.nav_title" = "App Store";
+"search.nav_title" = "搜索";
 "search.prompt" = "应用名称或 Bundle ID";
 "search.loading_platform" = "正在搜索 %@ · %@…";
 "search.platform_selector_accessibility" = "目标平台";
@@ -313,3 +313,20 @@
 "terms.toast.accepted" = "已同意 App Store 条款";
 "terms.error.still_required" = "仍需确认 App Store 条款，请在系统 App Store 中完成。";
 "terms.error.accept_failed" = "无法同意 App Store 条款：%@";
+
+"search.recent.title" = "最近搜索";
+"search.recent.clear" = "清除";
+"search.store.today" = "今日";
+"search.store.today_subtitle" = "提升生产力";
+"search.store.apps" = "应用";
+"search.store.apps_subtitle" = "精选好应用";
+"search.store.games" = "游戏";
+"search.store.games_subtitle" = "畅玩精品大作";
+"search.chart.title" = "排行榜";
+"search.chart.view_all" = "查看全部";
+"search.chart.free" = "免费榜";
+"search.chart.paid" = "付费榜";
+"search.chart.grossing" = "畅销榜";
+"search.chart.view" = "查看";
+"account.accounts.switch_title" = "切换其他账号";
+"account.signed_in.storefront_region_value" = "商店地区：%@";
