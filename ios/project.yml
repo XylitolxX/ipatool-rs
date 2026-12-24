@@ -30,7 +30,7 @@ targets:
         CFBundleLocalizations:
           - en
           - zh-Hans
-        CFBundleDisplayName: ipatool
+        CFBundleDisplayName: IPATooL
         # The workspace version from Cargo.toml, passed in by scripts/build-ios-ipa.sh.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: "1"
