@@ -10,19 +10,50 @@ private final class ShareSheetPresenter: ObservableObject {
     }
 }
 
-/// Rounded lift preview for the long-press menu, matching the reference row:
-/// the system context-menu haptic fires as the preview lifts, so no extra
-/// impact generator is layered on top (that would double the vibration).
-private struct ContextMenuPreviewShapeModifier: ViewModifier {
+/// Reference download-row card (its reveal modifier): the row draws its own
+/// card instead of using the inset-grouped cell, so the long-press preview
+/// lifts the full card at the same size. Content is padded 20x12 inside a
+/// 24pt-radius secondary grouped background, with 2pt outer vertical padding
+/// that the preview shape insets by, and the list row itself is zero-inset,
+/// clear and separator-free. Without this the preview shrinks to the bare
+/// content bounds and the trailing install capsule touches the edge.
+private struct DownloadRowCardModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(iOS 16.0, *) {
-            content.contentShape(
-                .contextMenuPreview,
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let card = content
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 24, style: .continuous)
             )
-        } else {
-            content
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.vertical, 2)
+        Group {
+            if #available(iOS 16.0, *) {
+                card.contentShape(
+                    .contextMenuPreview,
+                    DownloadPreviewShape(verticalInset: 2)
+                )
+            } else {
+                card
+            }
         }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+}
+
+/// Preview shape matching the reference: 24pt card inset vertically by the
+/// outer padding so the lifted preview is exactly the card, no smaller.
+private struct DownloadPreviewShape: Shape {
+    let verticalInset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let clampedInset = min(max(0, verticalInset), max(0, rect.height / 2))
+        return RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .path(in: rect.insetBy(dx: 0, dy: clampedInset))
     }
 }
 
@@ -196,6 +227,7 @@ struct DownloadsTabView: View {
                                     isDifferentFromActiveAccount: store.account?.id != task.accountId,
                                     store: store
                                 )
+                                .modifier(DownloadRowCardModifier())
                             } header: {
                                 if index == 0 { listHeader }
                             }
@@ -212,7 +244,7 @@ struct DownloadsTabView: View {
                                     sharePresenter: sharePresenter
                                 )
                                 .equatable()
-                                .modifier(ContextMenuPreviewShapeModifier())
+                                .modifier(DownloadRowCardModifier())
                                 .contextMenu {
                                     Button { detailItem = item } label: {
                                         Label("查看应用详情", systemImage: "arrow.up.forward.app")
