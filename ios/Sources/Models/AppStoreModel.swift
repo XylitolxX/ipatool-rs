@@ -1382,7 +1382,7 @@ final class AppStoreModel: ObservableObject {
                 }
             }
             var remaining = missingIds.filter { found[$0] == nil }
-            let countries = [accountCountry, "us", "cn", "hk", "tw", "jp", "gb", "sg", "ca", "au", "kr", "de", "fr"]
+            let countries = [accountCountry, "us", "cn", "hk", "tw", "jp", "gb", "sg", "ca", "au", "kr", "de", "fr", "gm", "fi", "in", "id", "th", "vn", "ph", "my", "ae", "sa", "tr", "ru", "br", "mx", "es", "it", "nl", "se", "no", "dk", "pl", "nz", "za", "ng", "ke", "eg", "pk", "bd", "lk", "np", "kh", "mm", "la", "bn", "mo", "mn", "kz", "uz", "ua", "ro", "cz", "hu", "gr", "pt", "ie", "at", "ch", "be", "il", "qa", "kw", "om", "bh", "jo", "lb", "iq", "af", "gh", "tz", "ug", "sn", "ci", "cm", "zm", "ao", "mz", "mg", "ml", "bf", "ne", "td", "so", "er", "dj", "mr", "tg", "bj", "rw", "bi", "mw", "ls", "sz", "bw", "na", "mu", "sc", "cv", "st", "gq", "ga", "cg", "cd", "cf", "ss", "sd", "et", "ly", "tn", "dz", "ma"]
                 .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             for country in countries where !remaining.isEmpty {
                 for chunkStart in stride(from: 0, to: remaining.count, by: 100) {
@@ -1429,7 +1429,7 @@ final class AppStoreModel: ObservableObject {
     /// Artwork from MZStorePlatform (MDM lockup) or the App Store catalog
     /// API; both sometimes still describe apps Lookup no longer returns.
     private static func platformArtwork(id: Int64, country: String) async -> String? {
-        for platform in ["iphone", "ipad", "enterprisestore"] {
+        for platform in ["iphone", "ipad", "enterprisestore", "appletv", "mac"] {
             let raw = "https://uclient-api.itunes.apple.com/WebObjects/MZStorePlatform.woa/wa/lookup?version=2&id=\(id)&p=mdm-lockup&caller=MDM&platform=\(platform)&cc=\(country)"
             guard let url = URL(string: raw),
                   let (data, _) = try? await URLSession.shared.data(from: url),
@@ -1443,8 +1443,9 @@ final class AppStoreModel: ObservableObject {
                 .replacingOccurrences(of: "{h}", with: "512")
                 .replacingOccurrences(of: "{f}", with: "jpg")
         }
-        for cc in [country, "us"] {
-            let raw = "https://apps.apple.com/api/apps/v1/catalog/\(cc)/apps/\(id)?platform=iphone"
+        for cc in [country, "us", "gm", "cn", "hk"] {
+          for family in ["iphone", "ipad", "tv", "mac"] {
+            let raw = "https://apps.apple.com/api/apps/v1/catalog/\(cc)/apps/\(id)?platform=\(family)"
             guard let url = URL(string: raw),
                   let (data, _) = try? await URLSession.shared.data(from: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1458,6 +1459,7 @@ final class AppStoreModel: ObservableObject {
             return template.replacingOccurrences(of: "{w}", with: "512")
                 .replacingOccurrences(of: "{h}", with: "512")
                 .replacingOccurrences(of: "{f}", with: "jpg")
+          }
         }
         return nil
     }
@@ -1489,7 +1491,7 @@ final class AppStoreModel: ObservableObject {
         let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
             .lowercased()
         var artwork: String?
-        for country in [accountCountry, "us", "cn", "hk", "tw", "jp", "gb"] where artwork == nil {
+        for country in [accountCountry, "us", "cn", "hk", "tw", "jp", "gb", "gm", "fi", "in", "id", "th", "vn", "ae", "sa", "tr", "br", "mx", "es", "it"] where artwork == nil {
             guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(id)&country=\(country)"),
                   let (data, _) = try? await URLSession.shared.data(from: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
