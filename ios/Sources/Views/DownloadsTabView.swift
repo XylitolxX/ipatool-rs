@@ -48,6 +48,7 @@ private enum DownloadListFilter: String, CaseIterable, Identifiable {
         case .failed: return "exclamationmark.circle"
         }
     }
+    @MainActor
     func includes(active task: ActiveDownloadTask) -> Bool {
         switch self {
         case .all: return true
