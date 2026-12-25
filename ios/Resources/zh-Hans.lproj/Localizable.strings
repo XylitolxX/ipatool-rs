@@ -371,6 +371,8 @@
 "detail.price" = "价格";
 "detail.price.hint" = "关注后会记录价格变化，降价或限免时提醒你。";
 "detail.price.compare" = "多地区价格对比";
+"detail.price.title" = "多地区价格";
+"detail.price.not_listed" = "未在该地区上架";
 "detail.info" = "信息";
 "detail.store_region" = "商店地区";
 "detail.open_in_app_store" = "在 App Store 中查看";

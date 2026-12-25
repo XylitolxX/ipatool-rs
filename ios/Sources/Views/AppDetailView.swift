@@ -185,11 +185,18 @@ struct AppDetailView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(L10n.tr("detail.reviews.empty")).foregroundColor(.secondary)
                     Divider()
-                    HStack {
-                        Label(L10n.tr("detail.reviews.all"), systemImage: "text.bubble")
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundColor(.secondary)
+                    NavigationLink {
+                        AppReviewsView(appId: app.id,
+                                       country: store.account?.countryCode ?? store.selectedCountry)
+                    } label: {
+                        HStack {
+                            Label(L10n.tr("detail.reviews.all"), systemImage: "text.bubble")
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundColor(.secondary)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -202,11 +209,17 @@ struct AppDetailView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(L10n.tr("detail.price.hint")).foregroundColor(.secondary)
                     Divider()
-                    HStack {
-                        Label(L10n.tr("detail.price.compare"), systemImage: "globe")
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundColor(.secondary)
+                    NavigationLink {
+                        RegionPricesView(appId: app.id)
+                    } label: {
+                        HStack {
+                            Label(L10n.tr("detail.price.compare"), systemImage: "globe")
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundColor(.secondary)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -228,12 +241,13 @@ struct AppDetailView: View {
                             .foregroundColor(.secondary)
                     }
                     Divider()
-                    Link(destination: URL(string: "https://apps.apple.com/app/id\(app.id)")!) {
+                    Link(destination: URL(string: "https://apps.apple.com/\((store.account?.countryCode ?? store.selectedCountry).lowercased())/app/id\(app.id)")!) {
                         HStack {
                             Label(L10n.tr("detail.open_in_app_store"), systemImage: "arrow.up.forward.square")
                                 .foregroundColor(.primary)
                             Spacer()
                         }
+                        .contentShape(Rectangle())
                     }
                 }
             }
@@ -658,5 +672,253 @@ struct AppDetailView: View {
                 store.alertMessage = L10n.fmt("detail.versions.resolve_failed", externalId, Formatters.friendlyError(error))
             }
         }
+    }
+}
+
+
+// MARK: - Reviews / region prices (pushed from the detail cards)
+
+private struct AppReviewItem: Identifiable {
+    let id: String
+    let rating: Int
+    let title: String
+    let body: String
+    let author: String
+    let version: String
+}
+
+/// All reviews for one storefront, newest first, with a rating filter and a
+/// region switcher. An empty storefront still opens and shows the empty state.
+private struct AppReviewsView: View {
+    let appId: UInt64
+    @State private var country: String
+    @State private var reviews: [AppReviewItem] = []
+    @State private var rating = 0
+    @State private var page = 0
+    @State private var finished = false
+    @State private var loading = false
+    @State private var failed = false
+
+    init(appId: UInt64, country: String) {
+        self.appId = appId
+        self._country = State(initialValue: country.uppercased())
+    }
+
+    private static let regions = ["US", "CN", "HK", "TW", "JP", "KR", "GB", "SG", "TR", "NG"]
+
+    var body: some View {
+        let shown = rating == 0 ? reviews : reviews.filter { $0.rating == rating }
+        List {
+            Section {
+                Picker("", selection: $rating) {
+                    Text(L10n.tr("library.filter.all")).tag(0)
+                    ForEach((1...5).reversed(), id: \.self) { Text(verbatim: "\($0) ★").tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            }
+            if failed && reviews.isEmpty {
+                Section {
+                    Button(L10n.tr("common.refresh")) { Task { await loadMore() } }
+                }
+            }
+            ForEach(shown) { review in
+                Section {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 2) {
+                            ForEach(1...5, id: \.self) { star in
+                                Image(systemName: star <= review.rating ? "star.fill" : "star")
+                                    .font(.caption2).foregroundColor(.orange)
+                            }
+                            Spacer(minLength: 8)
+                            Text(verbatim: review.author)
+                                .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        }
+                        if !review.title.isEmpty {
+                            Text(verbatim: review.title).font(.subheadline.weight(.semibold))
+                        }
+                        Text(verbatim: review.body).font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !review.version.isEmpty {
+                            Text(verbatim: "v\(review.version)")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .textSelection(.enabled)
+                }
+            }
+            if !finished {
+                Section {
+                    Button { Task { await loadMore() } } label: {
+                        HStack { Spacer(); if loading { ProgressView() } else { Text(L10n.tr("detail.reviews.all")) }; Spacer() }
+                    }
+                    .disabled(loading)
+                    .onAppear { if reviews.isEmpty { Task { await loadMore() } } }
+                }
+            } else if reviews.isEmpty {
+                Section {
+                    VStack(spacing: 10) {
+                        Image(systemName: "text.bubble").font(.largeTitle).foregroundColor(.secondary)
+                        Text(L10n.tr("detail.reviews.empty")).foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 24)
+                }
+            }
+        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle(L10n.tr("detail.reviews"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    ForEach(Self.regions, id: \.self) { code in
+                        Button { switchTo(code) } label: {
+                            if code == country {
+                                Label("\(RegionNames.flag(code)) \(RegionNames.name(code))",
+                                      systemImage: "checkmark")
+                            } else {
+                                Text(verbatim: "\(RegionNames.flag(code)) \(RegionNames.name(code))")
+                            }
+                        }
+                    }
+                } label: {
+                    Text(verbatim: RegionNames.flag(country)).font(.title3)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+            }
+        }
+    }
+
+    private func switchTo(_ code: String) {
+        guard code != country else { return }
+        country = code; reviews = []; page = 0; finished = false; failed = false
+        Task { await loadMore() }
+    }
+
+    private func loadMore() async {
+        guard !loading, !finished else { return }
+        loading = true
+        defer { loading = false }
+        let next = page + 1
+        let requested = country
+        let urlString = "https://itunes.apple.com/\(requested.lowercased())/rss/customerreviews/page=\(next)/id=\(appId)/sortby=mostrecent/json"
+        guard let url = URL(string: urlString),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              requested == country else {
+            if requested == country { failed = true }
+            return
+        }
+        let batch = Self.parse(data)
+        let known = Set(reviews.map(\.id))
+        reviews += batch.filter { !known.contains($0.id) }
+        page = next
+        finished = batch.isEmpty || next >= 10
+        failed = false
+    }
+
+    private static func parse(_ data: Data) -> [AppReviewItem] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let feed = root["feed"] as? [String: Any] else { return [] }
+        var entries = feed["entry"] as? [[String: Any]] ?? []
+        if entries.isEmpty, let single = feed["entry"] as? [String: Any] { entries = [single] }
+        func label(_ entry: [String: Any], _ key: String) -> String {
+            (entry[key] as? [String: Any])?["label"] as? String ?? ""
+        }
+        return entries.compactMap { entry in
+            let rating = Int(label(entry, "im:rating")) ?? 0
+            guard rating > 0 else { return nil }  // first entry is app metadata
+            let author = ((entry["author"] as? [String: Any])?["name"] as? [String: Any])?["label"] as? String ?? ""
+            return AppReviewItem(
+                id: label(entry, "id"),
+                rating: rating,
+                title: label(entry, "title"),
+                body: label(entry, "content"),
+                author: author,
+                version: label(entry, "im:version"))
+        }
+    }
+}
+
+private enum RegionNames {
+    static func flag(_ code: String) -> String {
+        code.uppercased().unicodeScalars.compactMap {
+            UnicodeScalar(127397 + $0.value).map(String.init)
+        }.joined()
+    }
+
+    static func name(_ code: String) -> String {
+        Locale(identifier: "zh-Hans").localizedString(forRegionCode: code.uppercased()) ?? code.uppercased()
+    }
+}
+
+private struct RegionPriceItem: Identifiable {
+    let country: String
+    let priceText: String?  // nil = not listed in that storefront
+    var id: String { country }
+}
+
+/// The app's price across storefronts; unlisted regions say so instead of
+/// hiding, matching the reference page.
+private struct RegionPricesView: View {
+    let appId: UInt64
+    @State private var items: [RegionPriceItem] = []
+    @State private var loading = true
+
+    private static let regions = ["CN", "HK", "TW", "US", "JP", "KR", "GB", "SG", "TR", "NG"]
+
+    var body: some View {
+        List {
+            Section {
+                if loading && items.isEmpty {
+                    HStack(spacing: 10) { ProgressView(); Text(L10n.tr("library.loading_title")) }
+                }
+                ForEach(items) { item in
+                    HStack(spacing: 14) {
+                        Text(verbatim: RegionNames.flag(item.country)).font(.title3)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: RegionNames.name(item.country))
+                            Text(verbatim: item.priceText ?? L10n.tr("detail.price.not_listed"))
+                                .font(.subheadline).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle(L10n.tr("detail.price.title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        let id = appId
+        let results = await withTaskGroup(of: RegionPriceItem.self) { group in
+            for code in Self.regions {
+                group.addTask { await Self.lookup(appId: id, country: code) }
+            }
+            var out: [RegionPriceItem] = []
+            for await item in group { out.append(item) }
+            return out
+        }
+        let order = Dictionary(uniqueKeysWithValues: Self.regions.enumerated().map { ($1, $0) })
+        items = results.sorted { (order[$0.country] ?? 99) < (order[$1.country] ?? 99) }
+    }
+
+    private static func lookup(appId: UInt64, country: String) async -> RegionPriceItem {
+        guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(appId)&country=\(country)"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let first = (root["results"] as? [[String: Any]])?.first else {
+            return RegionPriceItem(country: country, priceText: nil)
+        }
+        let formatted = first["formattedPrice"] as? String
+        return RegionPriceItem(country: country, priceText: formatted)
     }
 }

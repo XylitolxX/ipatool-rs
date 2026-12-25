@@ -371,6 +371,8 @@
 "detail.price" = "Price";
 "detail.price.hint" = "Follow to track price changes and free offers.";
 "detail.price.compare" = "Compare Prices by Region";
+"detail.price.title" = "Prices by Region";
+"detail.price.not_listed" = "Not available in this region";
 "detail.info" = "Information";
 "detail.store_region" = "Store Region";
 "detail.open_in_app_store" = "View in App Store";
