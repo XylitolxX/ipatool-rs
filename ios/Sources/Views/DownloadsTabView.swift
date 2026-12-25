@@ -10,6 +10,22 @@ private final class ShareSheetPresenter: ObservableObject {
     }
 }
 
+/// Rounded lift preview for the long-press menu, matching the reference row:
+/// the system context-menu haptic fires as the preview lifts, so no extra
+/// impact generator is layered on top (that would double the vibration).
+private struct ContextMenuPreviewShapeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.contentShape(
+                .contextMenuPreview,
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+            )
+        } else {
+            content
+        }
+    }
+}
+
 struct DownloadsTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @EnvironmentObject private var downloads: DownloadManager
@@ -99,12 +115,7 @@ struct DownloadsTabView: View {
                                         sharePresenter: sharePresenter
                                     )
                                     .equatable()
-                                    .simultaneousGesture(
-                                        LongPressGesture(minimumDuration: 0.35)
-                                            .onEnded { _ in
-                                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                            }
-                                    )
+                                    .modifier(ContextMenuPreviewShapeModifier())
                                     .contextMenu {
                                         Button { detailItem = item } label: {
                                             Label("查看应用详情", systemImage: "arrow.up.forward.app")
@@ -124,13 +135,12 @@ struct DownloadsTabView: View {
                                         }
                                         if item.supportsLocalIosInstall && item.packageFormat == .ipa {
                                             Button { otaManager.startLoopbackOtaInstall(ipa: item, core: store.core) } label: {
-                                                Label("安装", systemImage: "arrow.down.app")
+                                                Label("安装", systemImage: "square.and.arrow.down")
                                             }
                                         }
                                         Button { copyLocalLink(item) } label: {
                                             Label("复制本机链接", systemImage: "link")
                                         }
-                                        Divider()
                                         Button(role: .destructive) { store.deleteCompletedDownload(item) } label: {
                                             Label("删除任务及文件", systemImage: "trash")
                                         }
