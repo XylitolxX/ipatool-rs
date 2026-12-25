@@ -1365,6 +1365,8 @@ final class AppStoreModel: ObservableObject {
         let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
             .lowercased()
         let localRecords = downloads.completedDownloads
+        let platformById = Dictionary(uniqueKeysWithValues: purchasedApps.map { ($0.id, $0.defaultPlatform) })
+        let core = self.core
         Task { [weak self] in
             var found: [Int64: String] = [:]
             for id in missingIds {
@@ -1408,6 +1410,22 @@ final class AppStoreModel: ObservableObject {
             for id in remaining.prefix(60) {
                 if let artwork = await Self.platformArtwork(id: id, country: accountCountry) {
                     found[id] = artwork
+                }
+            }
+            // Authenticated download quote: songList metadata still carries
+            // artwork-urls for delisted apps no public catalog describes.
+            // Sequential and capped so a huge delisted tail does not hammer
+            // the commerce endpoint; the detail page resolves its own app.
+            if let core {
+                let stillMissing = remaining.filter { found[$0] == nil }
+                for id in stillMissing.prefix(20) {
+                    if let artwork = try? await core.fetchPurchasedArtwork(
+                        appId: id,
+                        platform: platformById[id] ?? .iphone
+                    ), let artwork, !artwork.isEmpty {
+                        found[id] = artwork
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }
             guard !found.isEmpty else { return }
@@ -1525,6 +1543,12 @@ final class AppStoreModel: ObservableObject {
         }
         if artwork == nil {
             artwork = await Self.platformArtwork(id: id, country: accountCountry)
+        }
+        if artwork == nil, let core {
+            // Authenticated download quote (songList artwork-urls): the
+            // last resort for delisted apps, using the account session.
+            let platform = purchasedApps.first(where: { $0.id == id })?.defaultPlatform ?? .iphone
+            artwork = try? await core.fetchPurchasedArtwork(appId: id, platform: platform) ?? nil
         }
         guard let artwork, !artwork.isEmpty else { return nil }
         var merged = (UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String]) ?? [:]

@@ -679,6 +679,43 @@ impl IpatoolCore {
         run_on_tokio(async move { self.fetch_purchased_apps().await }).await
     }
 
+    /// Artwork URL for an owned app via the authenticated download quote
+    /// (`songList` metadata `artwork-urls`), which still describes delisted
+    /// apps that public catalogs no longer return. Nothing is downloaded.
+    pub async fn fetch_purchased_artwork(
+        self: Arc<Self>,
+        app_id: i64,
+        platform: FfiPlatform,
+    ) -> Result<Option<String>, FfiError> {
+        run_on_tokio(async move {
+            let core_platform = Platform::from(platform);
+            let (session, mut account) = self.require_active_session()?;
+            let mut artwork = None;
+            for attempt in 0..MAX_COMMERCE_RETRIES {
+                match api::download::fetch_purchased_artwork_url(
+                    &session.client,
+                    app_id,
+                    &account,
+                    core_platform,
+                )
+                .await
+                {
+                    Ok(url) => {
+                        artwork = url;
+                        break;
+                    }
+                    Err(e) if e.is_token_expired() && attempt + 1 < MAX_COMMERCE_RETRIES => {
+                        account = self.refresh_session(&session, &account).await?;
+                    }
+                    Err(e) => return Err(FfiError::from(e)),
+                }
+            }
+            let _ = session.client.save_cookies(&session.cookie_path);
+            Ok(artwork)
+        })
+        .await
+    }
+
     /// Lists available historical external version identifiers for `app_id` on `platform`
     /// (ordered newest-first). When `auto_purchase` is `true`, automatically claims a free
     /// license first if needed.

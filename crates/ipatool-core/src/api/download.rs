@@ -598,6 +598,87 @@ async fn send_commerce_request(
     }
 }
 
+
+/// Authenticated download quote (volumeStoreDownloadProduct, falling back to
+/// redownload/update) for an owned app; the `songList` metadata still carries
+/// `artwork-urls` for delisted apps that no public catalog describes anymore.
+/// Only the artwork URL is read -- nothing is downloaded.
+pub async fn fetch_purchased_artwork_url(
+    client: &AppleClient,
+    app_id: i64,
+    account: &Account,
+    platform: Platform,
+) -> Result<Option<String>, ClientError> {
+    let (dict, _) =
+        fetch_download_product_dict_for_platform(client, app_id, account, None, platform).await?;
+    Ok(artwork_url_from_download_dict(&dict))
+}
+
+pub(crate) fn artwork_url_from_download_dict(
+    dict: &HashMap<String, plist::Value>,
+) -> Option<String> {
+    // Prefer artwork inside songList (the owned product), then anywhere else.
+    if let Some(song_list) = dict.get("songList")
+        && let Some(url) = find_artwork_url(song_list)
+    {
+        return Some(url);
+    }
+    dict.values().find_map(find_artwork_url)
+}
+
+const ARTWORK_KEYS: &[&str] = &[
+    "artwork-urls",
+    "artworkUrls",
+    "artwork-url",
+    "artworkUrl512",
+    "artworkUrl100",
+    "artworkUrl60",
+    "artworkUrl",
+    "icon-url",
+    "iconUrl",
+];
+
+fn find_artwork_url(value: &plist::Value) -> Option<String> {
+    match value {
+        plist::Value::Dictionary(map) => {
+            for key in ARTWORK_KEYS {
+                if let Some(v) = map.get(*key)
+                    && let Some(url) = artwork_value_url(v)
+                {
+                    return Some(url);
+                }
+            }
+            map.values().find_map(find_artwork_url)
+        }
+        plist::Value::Array(items) => items.iter().find_map(find_artwork_url),
+        _ => None,
+    }
+}
+
+fn artwork_value_url(value: &plist::Value) -> Option<String> {
+    match value {
+        plist::Value::String(s) if s.starts_with("http") => Some(s.clone()),
+        plist::Value::Array(items) => {
+            let urls: Vec<&str> = items
+                .iter()
+                .filter_map(|v| v.as_string())
+                .filter(|s| s.starts_with("http"))
+                .collect();
+            // artwork-urls is ordered small-to-large; prefer a 512 rendition.
+            urls.iter()
+                .find(|u| u.contains("512"))
+                .or_else(|| urls.last())
+                .map(|u| u.to_string())
+                .or_else(|| items.iter().find_map(artwork_value_url))
+        }
+        plist::Value::Dictionary(map) => ["url", "URL", "href"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(artwork_value_url))
+            .or_else(|| find_artwork_url(value)),
+        _ => None,
+    }
+}
+
 pub(crate) fn has_non_empty_song_list(dict: &HashMap<String, plist::Value>) -> bool {
     match dict.get("songList") {
         Some(plist::Value::Array(items)) => !items.is_empty(),
@@ -3095,5 +3176,46 @@ mod tests {
             download_item_from_response_dict(&code_dict),
             Err(ClientError::Store(StoreError::TermsAcceptanceRequired))
         ));
+    }
+}
+
+#[cfg(test)]
+mod artwork_tests {
+    use super::*;
+
+    fn dict(pairs: Vec<(&str, plist::Value)>) -> HashMap<String, plist::Value> {
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    #[test]
+    fn extracts_artwork_urls_from_song_list_metadata() {
+        let metadata = plist::Value::Dictionary(
+            [(
+                "artwork-urls".to_string(),
+                plist::Value::Array(vec![
+                    plist::Value::String("https://example.com/icon100.jpg".into()),
+                    plist::Value::String("https://example.com/icon512.jpg".into()),
+                ]),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let item = plist::Value::Dictionary(
+            [("metadata".to_string(), metadata)].into_iter().collect(),
+        );
+        let d = dict(vec![("songList", plist::Value::Array(vec![item]))]);
+        assert_eq!(
+            artwork_url_from_download_dict(&d).as_deref(),
+            Some("https://example.com/icon512.jpg")
+        );
+    }
+
+    #[test]
+    fn no_artwork_returns_none() {
+        let d = dict(vec![(
+            "songList",
+            plist::Value::Array(vec![plist::Value::Dictionary(Default::default())]),
+        )]);
+        assert_eq!(artwork_url_from_download_dict(&d), None);
     }
 }

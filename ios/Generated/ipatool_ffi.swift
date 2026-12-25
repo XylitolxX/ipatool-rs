@@ -1485,6 +1485,13 @@ public protocol IpatoolCoreProtocol: AnyObject, Sendable {
     func downloadIpaForAccount(accountId: String?, appId: Int64, bundleId: String?, appName: String?, artworkUrl: String?, externalVersionId: String?, platform: FfiPlatform, autoPurchase: Bool, progress: FfiDownloadProgressCallback?, cancelToken: FfiCancelToken?) async throws  -> FfiDownloadedIpa
     
     /**
+     * Artwork URL for an owned app via the authenticated download quote
+     * (`songList` metadata `artwork-urls`), which still describes delisted
+     * apps that public catalogs no longer return. Nothing is downloaded.
+     */
+    func fetchPurchasedArtwork(appId: Int64, platform: FfiPlatform) async throws  -> String?
+    
+    /**
      * Resolves the human-readable `CFBundleShortVersionString` and release date for a specific
      * historical `external_version_id` on `platform`.
      */
@@ -1813,6 +1820,27 @@ open func downloadIpaForAccount(accountId: String?, appId: Int64, bundleId: Stri
             completeFunc: ffi_ipatool_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_ipatool_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeFfiDownloadedIpa_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
+    /**
+     * Artwork URL for an owned app via the authenticated download quote
+     * (`songList` metadata `artwork-urls`), which still describes delisted
+     * apps that public catalogs no longer return. Nothing is downloaded.
+     */
+open func fetchPurchasedArtwork(appId: Int64, platform: FfiPlatform)async throws  -> String?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_ipatool_ffi_fn_method_ipatoolcore_fetch_purchased_artwork(
+                        self.uniffiCloneHandle(),FfiConverterInt64.lower(appId),FfiConverterTypeFfiPlatform_lower(platform)
+                )
+            },
+            pollFunc: ffi_ipatool_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_ipatool_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_ipatool_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionString.lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -4184,6 +4212,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_download_ipa_for_account() != 13017) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_fetch_purchased_artwork() != 41239) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ipatool_ffi_checksum_method_ipatoolcore_get_version_metadata() != 48732) {
