@@ -1461,6 +1461,30 @@ final class AppStoreModel: ObservableObject {
                 .replacingOccurrences(of: "{f}", with: "jpg")
           }
         }
+        // History services keep metadata (incl. artwork) for delisted apps.
+        for raw in ["https://api.timbrd.com/apple/app-version/index.php?id=\(id)",
+                    "https://apis.bilin.eu.org/history/\(id)",
+                    "https://iosdump.apdoilaan.work/history/\(id)"] {
+            guard let url = URL(string: raw),
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data),
+                  let icon = Self.findArtwork(in: json)
+            else { continue }
+            return icon
+        }
+        return nil
+    }
+
+    private static func findArtwork(in value: Any) -> String? {
+        if let dict = value as? [String: Any] {
+            for key in ["artworkUrl512", "artworkUrl100", "artworkUrl", "artwork", "iconUrl", "icon", "image"] {
+                if let v = dict[key] as? String, v.hasPrefix("http") { return v }
+                if let v = dict[key], let found = findArtwork(in: v) { return found }
+            }
+            for v in dict.values { if let found = findArtwork(in: v) { return found } }
+        } else if let array = value as? [Any] {
+            for v in array { if let found = findArtwork(in: v) { return found } }
+        }
         return nil
     }
 
