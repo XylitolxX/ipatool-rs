@@ -365,7 +365,7 @@ struct AppDetailView: View {
                         Text(L10n.tr("detail.versions.full_list"))
                         Spacer()
                         Toggle("", isOn: $fullVersionList).labelsHidden()
-                            .tint(.primary)
+                            .tint(.green)
                             .onChange(of: fullVersionList) { if $0 && versionList == nil { fetchVersions() } }
                     }.padding(.vertical, 6)
                     Divider().padding(.vertical, 8)
