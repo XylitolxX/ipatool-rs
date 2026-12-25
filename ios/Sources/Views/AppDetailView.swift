@@ -19,6 +19,10 @@ struct AppDetailView: View {
     @State private var versionError: String?
     @State private var showFullDescription: Bool = false
     @State private var resolvedArtworkUrl: String?
+    @State private var fullVersionList: Bool = true
+    @State private var versionDateRange: Int = 0
+    @State private var manualVersionId: String = ""
+    @State private var showManualVersion: Bool = false
 
     init(app: FfiApp) {
         self.baseApp = app
@@ -75,478 +79,403 @@ struct AppDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 22) {
                 headerCard
-                if isPurchasedLibraryItem {
-                    purchasedPlatformPickerCard
-                }
-                actionButtons
                 versionHistorySection
+                manualVersionCard
+                productIdCard
                 if let notes = app.releaseNotes, !notes.isEmpty {
                     textSection(title: L10n.tr("detail.release_notes"), content: notes, alwaysExpanded: true)
                 }
                 if let desc = app.description, !desc.isEmpty {
                     textSection(title: L10n.tr("detail.description"), content: desc, alwaysExpanded: showFullDescription)
                     if !showFullDescription && desc.count > 220 {
-                        Button(L10n.tr("detail.expand_description")) {
-                            showFullDescription = true
-                        }
-                        .font(.footnote)
+                        Button(L10n.tr("detail.expand_description")) { showFullDescription = true }
+                            .font(.footnote)
                     }
                 }
+                reviewsCard
+                priceCard
+                infoCard
             }
             .padding(16)
             .readableContentWidth(maxWidth: 760)
         }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(app.name)
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: store.account?.id) { _ in
-            resetVersionState()
-        }
+        .onChange(of: store.account?.id) { _ in resetVersionState() }
         .task {
             if (app.artworkUrl ?? "").isEmpty {
                 resolvedArtworkUrl = await store.resolvePurchasedArtwork(id: app.id)
+            }
+            if versionList == nil && store.account != nil { fetchVersions() }
+        }
+    }
+
+    private func whiteCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+
+    private func sectionTitle(_ key: String) -> some View {
+        Text(L10n.tr(key)).font(.title3.weight(.bold))
+    }
+
+    private var manualVersionCard: some View {
+        whiteCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Button { withAnimation { showManualVersion.toggle() } } label: {
+                    HStack {
+                        Text(L10n.tr("detail.manual_version_id")).foregroundColor(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundColor(.secondary)
+                            .rotationEffect(.degrees(showManualVersion ? 90 : 0))
+                    }
+                }.buttonStyle(.plain)
+                if showManualVersion {
+                    HStack(spacing: 10) {
+                        TextField(L10n.tr("detail.manual_version_placeholder"), text: $manualVersionId)
+                            .keyboardType(.numberPad)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(Color(.systemGray5), in: Capsule())
+                        Button(L10n.tr("detail.versions.download_button")) {
+                            let vid = manualVersionId.trimmingCharacters(in: .whitespaces)
+                            guard !vid.isEmpty else { return }
+                            store.startDownload(app: app, externalVersionId: vid, versionLabel: vid)
+                        }
+                        .font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+                        .padding(.horizontal, 20).padding(.vertical, 10)
+                        .background(Color(.systemGray5), in: Capsule())
+                        .disabled(manualVersionId.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    private var productIdCard: some View {
+        whiteCard {
+            HStack {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(L10n.tr("detail.product_id"), systemImage: "cart")
+                    Text("\(L10n.tr("detail.region")) \(store.account?.countryCode ?? store.selectedCountry)")
+                        .font(.subheadline).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button(L10n.tr("detail.get")) {
+                    if !isPurchasedLibraryItem && app.price <= 0 { claimFreeLicense() }
+                    else { store.startDownload(app: app, externalVersionId: nil, versionLabel: app.version) }
+                }.foregroundColor(.primary)
+            }
+        }
+    }
+
+    private var reviewsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("detail.reviews")
+            whiteCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(L10n.tr("detail.reviews.empty")).foregroundColor(.secondary)
+                    Divider()
+                    HStack {
+                        Label(L10n.tr("detail.reviews.all"), systemImage: "text.bubble")
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var priceCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("detail.price")
+            whiteCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(L10n.tr("detail.price.hint")).foregroundColor(.secondary)
+                    Divider()
+                    HStack {
+                        Label(L10n.tr("detail.price.compare"), systemImage: "globe")
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var infoCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("detail.info")
+            whiteCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text(L10n.tr("detail.stat.price")); Spacer()
+                        Text(Formatters.price(of: app)).foregroundColor(.secondary)
+                    }
+                    Divider()
+                    HStack {
+                        Text(L10n.tr("detail.store_region")); Spacer()
+                        Text(store.account?.countryCode ?? store.selectedCountry)
+                            .foregroundColor(.secondary)
+                    }
+                    Divider()
+                    Link(destination: URL(string: "https://apps.apple.com/app/id\(app.id)")!) {
+                        HStack {
+                            Label(L10n.tr("detail.open_in_app_store"), systemImage: "arrow.up.forward.square")
+                                .foregroundColor(.primary)
+                            Spacer()
+                        }
+                    }
+                }
             }
         }
     }
 
     private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 12) {
-                    AppArtworkView(urlString: resolvedArtworkUrl ?? app.artworkUrl, size: 78)
+        whiteCard {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 16) {
+                    AppArtworkView(urlString: resolvedArtworkUrl ?? app.artworkUrl, size: 112)
                         .equatable()
-                    headerMetadataColumn
-                }
-            } else {
-                HStack(alignment: .top, spacing: 14) {
-                    AppArtworkView(urlString: resolvedArtworkUrl ?? app.artworkUrl, size: 84)
-                        .equatable()
-                    headerMetadataColumn
-                }
-            }
-
-            Divider()
-
-            statsGridView
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .adaptiveCardSurface(cornerRadius: 16)
-    }
-
-    private var headerMetadataColumn: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(app.name)
-                .font(.title3.weight(.bold))
-                .fixedSize(horizontal: false, vertical: true)
-
-            PlatformBadgePill(
-                platform: app.platform,
-                packageFormat: app.platform == .macos ? .pkg : .ipa
-            )
-            .equatable()
-
-            if isPurchasedLibraryItem {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.caption2)
-                    if let dateStr = purchasedDateText {
-                        Text(L10n.fmt("library.detail.owned_on_date", dateStr))
-                            .font(.caption)
-                    } else {
-                        Text(L10n.tr("library.detail.owned_badge"))
-                            .font(.caption)
-                    }
-                }
-                .foregroundColor(.green)
-            }
-
-            if let seller = app.sellerName {
-                Text(seller)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Button {
-                UIPasteboard.general.string = app.bundleId
-                store.toast.show(
-                    L10n.tr("detail.copied_bundle_id"),
-                    systemImage: "doc.on.doc.fill"
-                )
-            } label: {
-                HStack(spacing: 4) {
-                    Text(app.bundleId)
-                        .font(.system(.caption, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption2)
-                }
-                .foregroundColor(.secondary)
-            }
-
-            Button {
-                let rawId = String(app.id)
-                UIPasteboard.general.string = rawId
-                store.toast.show(
-                    L10n.tr("detail.copied_app_id"),
-                    systemImage: "doc.on.doc.fill"
-                )
-            } label: {
-                HStack(spacing: 4) {
-                    Text(verbatim: "\(L10n.tr("detail.stat.app_id")) \(String(app.id))")
-                        .font(.system(.caption2, design: .monospaced))
-                        .lineLimit(1)
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption2)
-                }
-                .foregroundColor(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var statsGridView: some View {
-        let verValue = app.version.map { "v\($0)" } ?? "—"
-        let sizeValue = app.fileSizeBytes.map(Formatters.bytes) ?? "—"
-        let minOsValue = app.minimumOsVersion.map { "\(app.platform.osVersionPrefix) \($0)+" } ?? "—"
-        let priceValue = Formatters.price(of: app)
-
-        let fourColumnRow = HStack(spacing: 0) {
-            statPill(title: L10n.tr("detail.stat.version"), value: verValue)
-                .frame(maxWidth: .infinity)
-            Divider().frame(height: 26)
-            statPill(title: L10n.tr("detail.stat.size"), value: sizeValue)
-                .frame(maxWidth: .infinity)
-            Divider().frame(height: 26)
-            statPill(title: L10n.tr("detail.stat.min_os"), value: minOsValue)
-                .frame(maxWidth: .infinity)
-            Divider().frame(height: 26)
-            statPill(title: L10n.tr("detail.stat.price"), value: priceValue)
-                .frame(maxWidth: .infinity)
-        }
-
-        let twoByTwoGrid = VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                statPill(title: L10n.tr("detail.stat.version"), value: verValue)
-                    .frame(maxWidth: .infinity)
-                statPill(title: L10n.tr("detail.stat.size"), value: sizeValue)
-                    .frame(maxWidth: .infinity)
-            }
-            HStack(spacing: 12) {
-                statPill(title: L10n.tr("detail.stat.min_os"), value: minOsValue)
-                    .frame(maxWidth: .infinity)
-                statPill(title: L10n.tr("detail.stat.price"), value: priceValue)
-                    .frame(maxWidth: .infinity)
-            }
-        }
-
-        if dynamicTypeSize.isAccessibilitySize {
-            twoByTwoGrid
-        } else if #available(iOS 16.0, *) {
-            ViewThatFits(in: .horizontal) {
-                fourColumnRow
-                twoByTwoGrid
-            }
-        } else {
-            fourColumnRow
-        }
-    }
-
-    private func statPill(title: String, value: String) -> some View {
-        VStack(spacing: 3) {
-            Text(title)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-            Text(value)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-        }
-    }
-
-    private var purchasedPlatformPickerCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.tr("library.detail.target_platform_title"))
-                .font(.subheadline.weight(.semibold))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(FfiPlatform.allPlatforms, id: \.self) { plat in
-                        let isSelected = targetPlatform == plat
-                        let isOwned = ownedPlatforms.contains(plat)
-                        AdaptiveFilterPill(
-                            title: plat.localizedTitle,
-                            systemImage: plat.systemImageName,
-                            isSelected: isSelected,
-                            showCheckmark: isOwned
-                        ) {
-                            guard targetPlatform != plat else { return }
-                            targetPlatform = plat
-                            resetVersionState()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(app.name).font(.title2.weight(.bold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            UIPasteboard.general.string = String(app.id)
+                            store.toast.show(L10n.tr("detail.copied_app_id"),
+                                             systemImage: "doc.on.doc.fill")
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(verbatim: "\(app.version.map { "v\($0)" } ?? L10n.tr("detail.version_pending")) · ID \(String(app.id))")
+                                    .lineLimit(1)
+                                Image(systemName: "doc.on.doc").font(.caption)
+                            }.font(.subheadline).foregroundColor(.secondary)
+                        }.buttonStyle(.plain)
+                        Spacer(minLength: 4)
+                        HStack {
+                            Button {
+                                store.startDownload(app: app, externalVersionId: nil,
+                                                    versionLabel: app.version)
+                            } label: {
+                                Text(L10n.tr("library.install"))
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(Color(.systemBackground))
+                                    .padding(.horizontal, 36).padding(.vertical, 11)
+                                    .background(Color.primary, in: Capsule())
+                            }.buttonStyle(.plain)
+                            Spacer()
+                            ShareLink(item: "https://apps.apple.com/app/id\(app.id)") {
+                                Image(systemName: "square.and.arrow.up").font(.title3)
+                                    .foregroundColor(.primary)
+                            }
                         }
                     }
                 }
-                .padding(.leading, 14)
-                .padding(.trailing, 28)
-                .padding(.vertical, 1)
-            }
-            .horizontalTrailingFade(width: 24)
-            .padding(.horizontal, -14)
-
-            Text(L10n.tr("library.detail.target_platform_hint"))
-                .font(.caption2)
-                .foregroundColor(.secondary)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .adaptiveCardSurface(cornerRadius: 16)
-    }
-
-    private var downloadLatestButtonTitle: String {
-        if app.platform == .macos {
-            if let ver = app.version {
-                return L10n.fmt("detail.action.download_latest_pkg_version", ver)
-            }
-            return L10n.tr("detail.action.download_latest_pkg")
-        }
-        if let ver = app.version {
-            return L10n.fmt("detail.action.download_latest_version", ver)
-        }
-        return L10n.tr("detail.action.download_latest")
-    }
-
-    private var actionButtons: some View {
-        VStack(spacing: 10) {
-            Button {
-                store.startDownload(app: app, externalVersionId: nil, versionLabel: app.version)
-            } label: {
+                Divider()
                 HStack(spacing: 8) {
-                    Image(systemName: "arrow.down.circle.fill")
-                    Text(downloadLatestButtonTitle)
-                        .fontWeight(.semibold)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.78)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .buttonBorderShape(.capsule)
-
-            if !app.platform.supportsLocalIosInstall {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text(
-                        L10n.fmt(
-                            "detail.export_only_notice",
-                            Formatters.packageBadgeLabel(
-                                platform: app.platform,
-                                format: app.platform == .macos ? .pkg : .ipa
-                            ),
-                            app.platform.localizedTitle
-                        )
-                    )
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                }
-            }
-
-            // Free or unknown price (negative): purchase always sends price "0", so Apple safely
-            // rejects paid apps without charging while still letting free apps be claimed.
-            // Purchased library items already have an account license.
-            if !isPurchasedLibraryItem && app.price <= 0 {
-                Button {
-                    claimFreeLicense()
-                } label: {
-                    HStack(spacing: 6) {
-                        if isClaimingLicense {
-                            ProgressView()
-                                .padding(.trailing, 4)
-                        } else {
-                            Image(systemName: "checkmark.seal")
+                    Image(systemName: "person.crop.circle").foregroundColor(.secondary)
+                    Text("\(L10n.tr("detail.using_account")) \(store.account?.email ?? "—")")
+                        .font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                    Spacer()
+                    Menu {
+                        ForEach(FfiPlatform.allPlatforms, id: \.self) { plat in
+                            Button {
+                                guard targetPlatform != plat else { return }
+                                targetPlatform = plat; resetVersionState(); fetchVersions()
+                            } label: {
+                                Label(plat.localizedTitle,
+                                      systemImage: targetPlatform == plat ? "checkmark" : plat.systemImageName)
+                            }
                         }
-                        Text(L10n.tr("detail.action.claim_free_license"))
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.82)
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down").foregroundColor(.secondary)
                     }
-                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .buttonBorderShape(.capsule)
-                .disabled(isClaimingLicense)
+                Divider()
+                HStack(spacing: 0) {
+                    VStack(spacing: 6) {
+                        Text(L10n.tr("detail.platform")).font(.subheadline).foregroundColor(.secondary)
+                        Image(systemName: app.platform.systemImageName).font(.title3)
+                        Text(app.platform.localizedTitle).foregroundColor(.secondary)
+                    }.frame(maxWidth: .infinity)
+                    Divider().frame(height: 64)
+                    VStack(spacing: 6) {
+                        Text(L10n.tr("detail.region")).font(.subheadline).foregroundColor(.secondary)
+                        Text(store.account?.countryCode ?? store.selectedCountry)
+                            .font(.title3.weight(.bold))
+                        Text(L10n.tr("detail.store")).foregroundColor(.secondary)
+                    }.frame(maxWidth: .infinity)
+                }
+                if !app.platform.supportsLocalIosInstall {
+                    Text(L10n.fmt("detail.export_only_notice",
+                                  Formatters.packageBadgeLabel(
+                                    platform: app.platform,
+                                    format: app.platform == .macos ? .pkg : .ipa),
+                                  app.platform.localizedTitle))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                if !isPurchasedLibraryItem && app.price <= 0 {
+                    Button { claimFreeLicense() } label: {
+                        HStack(spacing: 6) {
+                            if isClaimingLicense { ProgressView() }
+                            else { Image(systemName: "checkmark.seal") }
+                            Text(L10n.tr("detail.action.claim_free_license"))
+                        }.frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .disabled(isClaimingLicense)
+                }
             }
         }
     }
 
     private var versionHistorySection: some View {
-        let titleLabel = Label(L10n.tr("detail.versions.title"), systemImage: "clock.arrow.circlepath")
-            .font(.headline)
-            .lineLimit(2)
-            .minimumScaleFactor(0.85)
-        let refreshButton = Button {
-            fetchVersions()
-        } label: {
-            if isLoadingVersions {
-                ProgressView()
-            } else {
-                Text(versionList == nil ? L10n.tr("detail.versions.load_button") : L10n.tr("common.refresh"))
-                    .font(.subheadline)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                sectionTitle("detail.versions.title")
+                Spacer()
+                Button {
+                    if versionList == nil || fullVersionList { fetchVersions() }
+                } label: {
+                    if isLoadingVersions { ProgressView() }
+                    else { Text(L10n.tr("common.refresh")).foregroundColor(.primary) }
+                }.disabled(isLoadingVersions)
             }
-        }
-        .fixedSize()
-        .disabled(isLoadingVersions)
-
-        return VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    titleLabel
-                    refreshButton
-                }
-            } else {
-                HStack(alignment: .center, spacing: 8) {
-                    titleLabel
-                    Spacer(minLength: 8)
-                    refreshButton
-                }
-            }
-
-            if let err = versionError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundColor(.red)
-            }
-
-            if let list = versionList {
-                if list.versions.isEmpty {
-                    Text(L10n.tr("detail.versions.empty"))
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                } else {
-                    Text(L10n.fmt("detail.versions.count_hint", list.versions.count))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(list.versions, id: \.externalVersionId) { entry in
-                            versionRow(entry)
+            whiteCard {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text(L10n.tr("detail.versions.full_list"))
+                        Spacer()
+                        Toggle("", isOn: $fullVersionList).labelsHidden()
+                            .tint(.primary)
+                            .onChange(of: fullVersionList) { if $0 && versionList == nil { fetchVersions() } }
+                    }.padding(.vertical, 6)
+                    Divider().padding(.vertical, 8)
+                    Menu {
+                        ForEach(Array([L10n.tr("library.filter.all"), L10n.tr("detail.versions.range_1y"),
+                                       L10n.tr("detail.versions.range_3y")].enumerated()), id: \.offset) { idx, t in
+                            Button(t) { versionDateRange = idx }
+                        }
+                    } label: {
+                        HStack {
+                            Text(L10n.tr("detail.versions.date_filter")).foregroundColor(.primary)
+                            Spacer()
+                            Text([L10n.tr("library.filter.all"), L10n.tr("detail.versions.range_1y"),
+                                  L10n.tr("detail.versions.range_3y")][versionDateRange])
+                                .foregroundColor(.secondary)
+                            Image(systemName: "chevron.right").foregroundColor(.secondary)
                         }
                     }
+                    if let err = versionError {
+                        Text(err).font(.caption).foregroundColor(.red).padding(.top, 10)
+                    }
+                    if let list = versionList {
+                        let entries = filteredVersions(list.versions)
+                        if entries.isEmpty {
+                            Text(L10n.tr("detail.versions.empty"))
+                                .font(.subheadline).foregroundColor(.secondary).padding(.top, 14)
+                        } else {
+                            ForEach(entries, id: \.externalVersionId) { entry in
+                                Divider().padding(.vertical, 10)
+                                versionRow(entry)
+                            }
+                        }
+                    } else if isLoadingVersions {
+                        HStack { ProgressView(); Text(L10n.tr("library.loading_title")) }
+                            .padding(.top, 14)
+                    } else {
+                        Text(L10n.tr("detail.versions.login_hint"))
+                            .font(.caption).foregroundColor(.secondary).padding(.top, 14)
+                    }
                 }
-            } else if !isLoadingVersions {
-                Text(L10n.tr("detail.versions.login_hint"))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .adaptiveCardSurface(cornerRadius: 16)
+    }
+
+    private func filteredVersions(_ versions: [FfiVersionEntry]) -> [FfiVersionEntry] {
+        var out = fullVersionList ? versions : Array(versions.prefix(1))
+        if versionDateRange > 0 {
+            let years = versionDateRange == 1 ? 1 : 3
+            if let cutoff = Calendar.current.date(byAdding: .year, value: -years, to: Date()) {
+                let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
+                out = out.filter { entry in
+                    guard let raw = resolvedMetadata[entry.externalVersionId]?.releaseDate,
+                          let d = fmt.date(from: String(raw.prefix(10))) else { return true }
+                    return d >= cutoff
+                }
+            }
+        }
+        return out
     }
 
     @ViewBuilder
     private func versionRow(_ entry: FfiVersionEntry) -> some View {
         let meta = resolvedMetadata[entry.externalVersionId]
         let isInspecting = inspectingIds.contains(entry.externalVersionId)
-        let resolvedVerString = meta?.bundleShortVersion ?? entry.displayVersion
-
-        let infoColumn = VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                if let ver = resolvedVerString {
-                    Text("v\(ver)")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                } else {
-                    Text(L10n.fmt("detail.versions.build_id", entry.externalVersionId))
-                        .font(.system(.footnote, design: .monospaced).weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-
-                if entry.isLatest {
-                    Text(L10n.tr("detail.versions.latest_badge"))
-                        .font(.caption2.weight(.bold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.18))
-                        .foregroundColor(.green)
-                        .clipShape(Capsule())
-                }
-            }
-
-            if resolvedVerString != nil || meta?.releaseDate != nil {
+        let verString = meta?.bundleShortVersion ?? entry.displayVersion
+        let downloaded = store.downloads.completedDownloads.first {
+            $0.appId == app.id && $0.externalVersionId == entry.externalVersionId
+        } ?? (entry.isLatest ? store.downloads.completedDownloads.first {
+            $0.appId == app.id && ($0.version == verString || verString == nil)
+        } : nil)
+        HStack(alignment: .top, spacing: 14) {
+            AppArtworkView(urlString: resolvedArtworkUrl ?? app.artworkUrl, size: 52).equatable()
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(L10n.fmt("detail.versions.id_label", entry.externalVersionId))
-                        .font(.system(.caption2, design: .monospaced))
-                        .lineLimit(1)
-                    if let date = meta?.releaseDate {
-                        Text(String(date.prefix(10)))
-                            .font(.caption2.monospacedDigit())
-                            .lineLimit(1)
+                    Text(verString.map { "\(L10n.tr("detail.version")) \($0)" }
+                         ?? L10n.fmt("detail.versions.build_id", entry.externalVersionId))
+                        .font(.body.weight(.semibold)).lineLimit(1)
+                    if downloaded != nil {
+                        Text(L10n.tr("detail.versions.downloaded_badge"))
+                            .font(.caption.weight(.medium)).foregroundColor(.green)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.green.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().stroke(Color.green.opacity(0.35), lineWidth: 1))
+                    } else if entry.isLatest {
+                        Text(L10n.tr("detail.versions.latest_badge"))
+                            .font(.caption.weight(.medium)).foregroundColor(.green)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.green.opacity(0.12), in: Capsule())
                     }
                 }
-                .foregroundColor(.secondary)
-            }
-        }
-
-        let actionsGroup = HStack(spacing: 6) {
-            if meta == nil {
-                Button {
-                    inspectSingleVersion(entry.externalVersionId)
-                } label: {
-                    if isInspecting {
-                        ProgressView()
-                            .scaleEffect(0.75)
-                    } else {
-                        Text(L10n.tr("detail.versions.resolve_button"))
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                    }
+                if let date = meta?.releaseDate {
+                    Text("\(L10n.tr("detail.versions.package_date"))\(String(date.prefix(10)))"
+                         + (downloaded.map { "  IPA · \(Formatters.bytes($0.fileSize))" } ?? ""))
+                        .font(.subheadline).foregroundColor(.secondary)
+                } else if let downloaded {
+                    Text("IPA · \(Formatters.bytes(downloaded.fileSize))")
+                        .font(.subheadline).foregroundColor(.secondary)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(isInspecting)
-            }
-
-            Button {
-                let label = resolvedVerString.map { "v\($0)" } ?? entry.externalVersionId
-                store.startDownload(
-                    app: app,
-                    // The latest build is the same task as the main "Download Latest" button.
-                    externalVersionId: entry.isLatest ? nil : entry.externalVersionId,
-                    versionLabel: label
-                )
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.down.to.line")
-                    Text(L10n.tr("detail.versions.download_button"))
-                        .lineLimit(1)
+                Text("\(L10n.tr("detail.versions.version_id")) \(entry.externalVersionId)")
+                    .font(.subheadline).foregroundColor(.secondary)
+                if meta == nil {
+                    Button {
+                        inspectSingleVersion(entry.externalVersionId)
+                    } label: {
+                        if isInspecting { ProgressView().scaleEffect(0.75) }
+                        else { Text(L10n.tr("detail.versions.resolve_button")).font(.caption) }
+                    }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                    .disabled(isInspecting)
                 }
-                .font(.caption.weight(.semibold))
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 8)
+            Button(downloaded != nil ? L10n.tr("library.install")
+                   : L10n.tr("detail.versions.download_button")) {
+                let label = verString.map { "v\($0)" } ?? entry.externalVersionId
+                store.startDownload(app: app,
+                                    externalVersionId: entry.isLatest ? nil : entry.externalVersionId,
+                                    versionLabel: label)
+            }
+            .font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+            .padding(.horizontal, 24).padding(.vertical, 10)
+            .background(Color(.systemGray5), in: Capsule())
+            .buttonStyle(.plain)
         }
-
-        AdaptivePairStack(spacing: 8, expandBetweenInHorizontal: true) {
-            infoColumn
-        } second: {
-            actionsGroup
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .adaptiveNestedRowSurface(cornerRadius: 12)
     }
 
     private func textSection(title: String, content: String, alwaysExpanded: Bool) -> some View {
