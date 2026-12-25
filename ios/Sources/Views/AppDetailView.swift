@@ -24,6 +24,7 @@ struct AppDetailView: View {
     @State private var manualVersionId: String = ""
     @State private var showManualVersion: Bool = false
     @State private var showShareSheet: Bool = false
+    @StateObject private var headerObserver = DetailHeaderScrollObserver()
 
     init(app: FfiApp) {
         self.baseApp = app
@@ -103,8 +104,16 @@ struct AppDetailView: View {
             .readableContentWidth(maxWidth: 760)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle(app.name)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // App Store shows the small icon in the bar once the header is gone.
+            ToolbarItem(placement: .principal) {
+                DetailToolbarPrincipalIcon(
+                    observer: headerObserver,
+                    urlString: resolvedArtworkUrl ?? app.artworkUrl)
+            }
+        }
         .onChange(of: store.account?.id) { _ in resetVersionState() }
         .sheet(isPresented: $showShareSheet) {
             ActivityShareSheet(items: ["https://apps.apple.com/app/id\(app.id)"])
@@ -303,6 +312,7 @@ struct AppDetailView: View {
                         }
                     }
                 }
+                .onScrolledUnderBar { headerObserver.scrolledAway = $0 }
                 Divider()
                 HStack(spacing: 8) {
                     Image(systemName: "person.crop.circle").foregroundColor(.secondary)
@@ -920,5 +930,46 @@ private struct RegionPricesView: View {
         }
         let formatted = first["formattedPrice"] as? String
         return RegionPriceItem(country: country, priceText: formatted)
+    }
+}
+
+@MainActor
+private final class DetailHeaderScrollObserver: ObservableObject {
+    @Published var scrolledAway = false
+}
+
+private struct DetailToolbarPrincipalIcon: View {
+    @ObservedObject var observer: DetailHeaderScrollObserver
+    let urlString: String?
+
+    var body: some View {
+        AppArtworkView(urlString: urlString, size: 30)
+            .opacity(observer.scrolledAway ? 1 : 0)
+            .animation(.easeInOut(duration: 0.18), value: observer.scrolledAway)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct ScrolledUnderBarModifier: ViewModifier {
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    let action: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        let threshold: CGFloat = verticalSizeClass == .compact ? 52 : 104
+        content.background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { action(proxy.frame(in: .global).maxY < threshold) }
+                    .onChange(of: proxy.frame(in: .global).maxY < threshold) { action($0) }
+            }
+            .allowsHitTesting(false)
+        )
+    }
+}
+
+private extension View {
+    /// Reports whether this view has scrolled up under the navigation bar.
+    func onScrolledUnderBar(_ action: @escaping (Bool) -> Void) -> some View {
+        modifier(ScrolledUnderBarModifier(action: action))
     }
 }
