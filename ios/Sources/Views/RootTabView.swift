@@ -44,27 +44,37 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Group {
-                switch store.selectedTab {
-                case .search:
-                    searchTabContent
-                case .downloads:
-                    DownloadsTabView()
-                case .library:
-                    LibraryTabView()
-                case .account:
-                    AccountTabView()
+        // Native TabView: on iOS 26+ the system renders the floating
+        // Liquid Glass tab bar itself (refraction, specular highlights,
+        // selection pill morphing, scroll-edge effects). A hand-drawn
+        // glassEffect capsule cannot reproduce that rendering, so do
+        // not replace this with a custom dock.
+        TabView(selection: $store.selectedTab) {
+            searchTabContent
+                .tabItem {
+                    Label(L10n.tr("tab.search"), systemImage: "magnifyingglass")
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 78)
+                .tag(RootTab.search)
 
-            GlassDockBar(
-                selection: $store.selectedTab,
-                downloadsBadge: downloads.activeDownloads.count,
-                accountBadge: updateChecker.hasUnseenUpdate
-            )
+            DownloadsTabView()
+                .tabItem {
+                    Label(L10n.tr("tab.downloads"), systemImage: "arrow.down.circle.fill")
+                }
+                .tag(RootTab.downloads)
+                .badge(downloads.activeDownloads.count)
+
+            LibraryTabView()
+                .tabItem {
+                    Label(L10n.tr("tab.library"), systemImage: "bag.fill")
+                }
+                .tag(RootTab.library)
+
+            AccountTabView()
+                .tabItem {
+                    Label(L10n.tr("tab.account"), systemImage: "person.crop.circle.fill")
+                }
+                .tag(RootTab.account)
+                .badge(updateChecker.hasUnseenUpdate ? Text(L10n.tr("tab.account.update_badge")) : nil)
         }
         .modifier(AppLockGate())
         .overlay(alignment: .top) {
