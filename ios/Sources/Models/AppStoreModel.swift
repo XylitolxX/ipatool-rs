@@ -1533,6 +1533,13 @@ final class AppStoreModel: ObservableObject {
         let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
             .lowercased()
         var artwork: String?
+        if let core {
+            // Authenticated download quote first for owned apps: public
+            // catalogs never describe delisted apps and take dozens of
+            // sequential requests to exhaust.
+            let platform = purchasedApps.first(where: { $0.id == id })?.defaultPlatform ?? .iphone
+            artwork = try? await core.fetchPurchasedArtwork(appId: id, platform: platform) ?? nil
+        }
         for country in [accountCountry, "us", "cn", "hk", "tw", "jp", "gb", "gm", "fi", "in", "id", "th", "vn", "ae", "sa", "tr", "br", "mx", "es", "it"] where artwork == nil {
             guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(id)&country=\(country)"),
                   let (data, _) = try? await URLSession.shared.data(from: url),
@@ -1543,12 +1550,6 @@ final class AppStoreModel: ObservableObject {
         }
         if artwork == nil {
             artwork = await Self.platformArtwork(id: id, country: accountCountry)
-        }
-        if artwork == nil, let core {
-            // Authenticated download quote (songList artwork-urls): the
-            // last resort for delisted apps, using the account session.
-            let platform = purchasedApps.first(where: { $0.id == id })?.defaultPlatform ?? .iphone
-            artwork = try? await core.fetchPurchasedArtwork(appId: id, platform: platform) ?? nil
         }
         guard let artwork, !artwork.isEmpty else { return nil }
         var merged = (UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String]) ?? [:]

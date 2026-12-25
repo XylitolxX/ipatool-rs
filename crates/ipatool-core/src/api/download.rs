@@ -671,7 +671,7 @@ fn artwork_value_url(value: &plist::Value) -> Option<String> {
                 .map(|u| u.to_string())
                 .or_else(|| items.iter().find_map(artwork_value_url))
         }
-        plist::Value::Dictionary(map) => ["url", "URL", "href"]
+        plist::Value::Dictionary(map) => ["url", "URL", "href", "default"]
             .iter()
             .find_map(|k| map.get(*k).and_then(artwork_value_url))
             .or_else(|| find_artwork_url(value)),
@@ -3202,6 +3202,36 @@ mod artwork_tests {
         );
         let item = plist::Value::Dictionary(
             [("metadata".to_string(), metadata)].into_iter().collect(),
+        );
+        let d = dict(vec![("songList", plist::Value::Array(vec![item]))]);
+        assert_eq!(
+            artwork_url_from_download_dict(&d).as_deref(),
+            Some("https://example.com/icon512.jpg")
+        );
+    }
+
+    #[test]
+    fn extracts_artwork_urls_default_url_shape() {
+        // Real DownloadDispatch shape: songList[0].artwork-urls.default.url
+        let artwork_urls = plist::Value::Dictionary(
+            [(
+                "default".to_string(),
+                plist::Value::Dictionary(
+                    [(
+                        "url".to_string(),
+                        plist::Value::String("https://example.com/icon512.jpg".into()),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let item = plist::Value::Dictionary(
+            [("artwork-urls".to_string(), artwork_urls)]
+                .into_iter()
+                .collect(),
         );
         let d = dict(vec![("songList", plist::Value::Array(vec![item]))]);
         assert_eq!(
