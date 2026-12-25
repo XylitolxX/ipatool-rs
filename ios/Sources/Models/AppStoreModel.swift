@@ -1422,7 +1422,7 @@ final class AppStoreModel: ObservableObject {
                     if let artwork = try? await core.fetchPurchasedArtwork(
                         appId: id,
                         platform: platformById[id] ?? .iphone
-                    ), let artwork, !artwork.isEmpty {
+                    ), !artwork.isEmpty {
                         found[id] = artwork
                     }
                     try? await Task.sleep(nanoseconds: 250_000_000)

@@ -23,6 +23,7 @@ struct AppDetailView: View {
     @State private var versionDateRange: Int = 0
     @State private var manualVersionId: String = ""
     @State private var showManualVersion: Bool = false
+    @State private var showShareSheet: Bool = false
 
     init(app: FfiApp) {
         self.baseApp = app
@@ -105,6 +106,9 @@ struct AppDetailView: View {
         .navigationTitle(app.name)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: store.account?.id) { _ in resetVersionState() }
+        .sheet(isPresented: $showShareSheet) {
+            ActivityShareSheet(items: ["https://apps.apple.com/app/id\(app.id)"])
+        }
         .task {
             if (app.artworkUrl ?? "").isEmpty {
                 resolvedArtworkUrl = await store.resolvePurchasedArtwork(id: app.id)
@@ -269,9 +273,18 @@ struct AppDetailView: View {
                                     .background(Color.primary, in: Capsule())
                             }.buttonStyle(.plain)
                             Spacer()
-                            ShareLink(item: "https://apps.apple.com/app/id\(app.id)") {
-                                Image(systemName: "square.and.arrow.up").font(.title3)
-                                    .foregroundColor(.primary)
+                            if #available(iOS 16.0, *) {
+                                ShareLink(item: "https://apps.apple.com/app/id\(app.id)") {
+                                    Image(systemName: "square.and.arrow.up").font(.title3)
+                                        .foregroundColor(.primary)
+                                }
+                            } else {
+                                Button {
+                                    showShareSheet = true
+                                } label: {
+                                    Image(systemName: "square.and.arrow.up").font(.title3)
+                                        .foregroundColor(.primary)
+                                }.buttonStyle(.plain)
                             }
                         }
                     }
