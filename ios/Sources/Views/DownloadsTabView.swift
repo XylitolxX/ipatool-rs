@@ -1,3 +1,4 @@
+import Compression
 import SwiftUI
 import UIKit
 
@@ -7,6 +8,18 @@ private final class ShareSheetPresenter: ObservableObject {
 
     func present(filePath: String) {
         item = ShareItem(url: URL(fileURLWithPath: filePath))
+    }
+}
+
+/// Row-heading press feedback matching the reference: the heading dims to
+/// 60% while pressed instead of taking the system button tint.
+private struct DownloadRowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(.primary)
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .animation(.easeOut(duration: configuration.isPressed ? 0.06 : 0.16),
+                       value: configuration.isPressed)
     }
 }
 
@@ -106,6 +119,19 @@ private struct DownloadsListSpacingModifier: ViewModifier {
     }
 }
 
+/// Reference task-detail sheet presentation: medium detent first, drag to
+/// large, drag indicator visible (iOS 16+; full sheet before that).
+private struct DownloadSheetDetentsModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        } else {
+            content
+        }
+    }
+}
+
 struct DownloadsTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @EnvironmentObject private var downloads: DownloadManager
@@ -115,6 +141,7 @@ struct DownloadsTabView: View {
     @StateObject private var wifiServer = WiFiTransferServer()
     @State private var detailItem: FfiDownloadedIpa?
     @State private var infoItem: DownloadInfoItem?
+    @State private var inspectingActive: ActiveDownloadTask?
     @AppStorage("downloads.pinnedIds") private var pinnedIdsRaw: String = ""
     @State private var filter: DownloadListFilter = .all
     @State private var term: String = ""
@@ -225,7 +252,8 @@ struct DownloadsTabView: View {
                                 ActiveDownloadRow(
                                     task: task,
                                     isDifferentFromActiveAccount: store.account?.id != task.accountId,
-                                    store: store
+                                    store: store,
+                                    inspecting: { inspectingActive = task }
                                 )
                                 .modifier(DownloadRowCardModifier())
                             } header: {
@@ -241,7 +269,8 @@ struct DownloadsTabView: View {
                                     isTrollStoreAvailable: otaManager.isTrollStoreAvailable,
                                     store: store,
                                     otaManager: otaManager,
-                                    sharePresenter: sharePresenter
+                                    sharePresenter: sharePresenter,
+                                    inspecting: { infoItem = DownloadInfoItem(item: item, isPackage: false) }
                                 )
                                 .equatable()
                                 .modifier(DownloadRowCardModifier())
@@ -310,7 +339,25 @@ struct DownloadsTabView: View {
                 ActivityShareSheet(items: [item.url])
             }
             .sheet(item: $infoItem) { info in
-                DownloadInfoSheet(item: info.item, isPackage: info.isPackage)
+                DownloadInfoSheet(
+                    item: info.item,
+                    isPackage: info.isPackage,
+                    onViewApp: {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            detailItem = info.item
+                        }
+                    },
+                    onExport: {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            sharePresenter.present(filePath: info.item.filePath)
+                        }
+                    }
+                )
+                .modifier(DownloadSheetDetentsModifier())
+            }
+            .sheet(item: $inspectingActive) { task in
+                ActiveTaskDetailSheet(task: task)
+                    .modifier(DownloadSheetDetentsModifier())
             }
             .background(
                 NavigationLink(
@@ -418,6 +465,9 @@ private struct ActiveDownloadRow: View {
     let isDifferentFromActiveAccount: Bool
     /// Plain reference (not `@ObservedObject`) so row actions do not subscribe to `AppStoreModel`.
     let store: AppStoreModel
+    /// Tapping the heading opens the task-detail sheet, like the reference;
+    /// the trailing pause/cancel controls stay separate buttons.
+    let inspecting: () -> Void
 
     private var percentText: String? {
         guard let fraction = task.fractionCompleted else { return nil }
@@ -473,6 +523,16 @@ private struct ActiveDownloadRow: View {
 
     private var standardHeader: some View {
         HStack(alignment: .center, spacing: 14) {
+            Button(action: inspecting) { headingContent }
+                .buttonStyle(DownloadRowPressStyle())
+            if !task.isResumable {
+                controlButtons
+            }
+        }
+    }
+
+    private var headingContent: some View {
+        HStack(alignment: .center, spacing: 14) {
             AppArtworkView(urlString: task.artworkUrl, size: 64)
                 .equatable()
 
@@ -495,18 +555,18 @@ private struct ActiveDownloadRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !task.isResumable {
-                controlButtons
-            }
         }
+        .contentShape(Rectangle())
     }
 
     private var accessibilityHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                AppArtworkView(urlString: task.artworkUrl, size: 64)
-                    .equatable()
+                Button(action: inspecting) {
+                    AppArtworkView(urlString: task.artworkUrl, size: 64)
+                        .equatable()
+                }
+                .buttonStyle(DownloadRowPressStyle())
                 Spacer()
                 if !task.isResumable {
                     controlButtons
@@ -873,6 +933,9 @@ private struct CompletedIpaRow: View, Equatable {
     let store: AppStoreModel
     let otaManager: OtaInstallManager
     let sharePresenter: ShareSheetPresenter
+    /// Tapping the heading opens the task-detail sheet, like the reference;
+    /// the trailing install/export capsule stays a separate button.
+    let inspecting: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item
@@ -898,13 +961,15 @@ private struct CompletedIpaRow: View, Equatable {
         VStack(alignment: .leading, spacing: 12) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
-                    heading
+                    Button(action: inspecting) { heading }
+                        .buttonStyle(DownloadRowPressStyle())
                     trailingControls
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             } else {
                 HStack(spacing: 10) {
-                    heading
+                    Button(action: inspecting) { heading }
+                        .buttonStyle(DownloadRowPressStyle())
                     trailingControls
                 }
             }
@@ -1028,60 +1093,414 @@ private struct DownloadInfoItem: Identifiable {
     let isPackage: Bool
 }
 
+/// Task-detail sheet matching the reference layout: header card with the
+/// completed status and a view-app row, a 任务信息 section, the package
+/// build rows with a push into 安装包信息, then the export row. Opened by
+/// tapping the row heading (and from the long-press menu); the menu's
+/// 安装包信息 entry opens the same sheet straight on the package page.
 private struct DownloadInfoSheet: View {
     let item: FfiDownloadedIpa
     let isPackage: Bool
+    let onViewApp: () -> Void
+    let onExport: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var plist: [String: Any] = [:]
     @State private var entryCount: Int?
+
+    private var clientName: String {
+        switch item.platform {
+        case .iphone, .ipad: return "iOS"
+        case .appletv: return "tvOS"
+        case .macos: return "macOS"
+        case .visionos: return "visionOS"
+        }
+    }
 
     private func row(_ title: String, _ value: String) -> some View {
         HStack(alignment: .top) {
-            Text(title).foregroundColor(.secondary)
+            Text(title)
             Spacer(minLength: 16)
-            Text(value).multilineTextAlignment(.trailing).textSelection(.enabled)
+            Text(value)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
         }
-        .font(.subheadline)
+    }
+
+    @ViewBuilder
+    private func optionalRow(_ title: String, _ value: String?) -> some View {
+        if let value, !value.isEmpty { row(title, value) }
     }
 
     var body: some View {
         NavigationView {
-            List {
+            Group {
                 if isPackage {
-                    row("文件", (item.filePath as NSString).lastPathComponent)
-                    row("大小", Formatters.bytes(item.fileSize))
-                    row("格式", item.packageFormat == .pkg ? "PKG" : "IPA")
-                    row("平台", item.platform.localizedTitle)
-                    row("签名票据", item.hasSinf ? "有 (SINF)" : "无")
-                    if let entryCount { row("包内文件", "\(entryCount)") }
-                    row("路径", item.filePath)
+                    packagePage(showsDone: true)
                 } else {
-                    row("应用", item.displayName)
-                    row("状态", "已完成")
-                    row("版本", "v\(item.version)" + (item.buildVersion.map { " (\($0))" } ?? ""))
-                    if let vid = item.externalVersionId { row("版本 ID", vid) }
-                    row("Bundle ID", item.bundleId)
-                    row("产品 ID", String(item.appId))
-                    if let appleId = item.appleId, !appleId.isEmpty { row("账号", appleId) }
-                    row("下载时间", Date(timeIntervalSince1970: TimeInterval(item.downloadedAtUnix))
-                        .formatted(date: .abbreviated, time: .shortened))
-                    row("大小", Formatters.bytes(item.fileSize))
+                    taskPage
                 }
             }
-            .navigationTitle(isPackage ? "安装包信息" : "任务详情")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+        }
+        .onAppear(perform: loadPackageFacts)
+    }
+
+    private var taskPage: some View {
+        Form {
+            Section {
+                HStack(alignment: .center, spacing: 14) {
+                    AppArtworkView(urlString: item.artworkUrl, size: 64)
+                        .equatable()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.displayName)
+                            .font(.body.weight(.medium))
+                            .lineLimit(2)
+                        Text(verbatim: "v\(item.version) · \(Formatters.bytes(item.fileSize))")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 4)
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                    Text("已完成")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.green)
+                Button {
+                    dismiss()
+                    onViewApp()
+                } label: {
+                    Label("查看应用详情", systemImage: "arrow.up.forward.square")
+                        .foregroundColor(.primary)
+                }
+            }
+            Section("任务信息") {
+                HStack {
+                    Text("客户端")
+                    Spacer(minLength: 16)
+                    HStack(spacing: 6) {
+                        Image(systemName: item.platform.systemImageName)
+                            .font(.footnote.weight(.medium))
+                        Text(clientName)
+                    }
+                    .foregroundColor(.secondary)
+                }
+                row("添加时间", Date(timeIntervalSince1970: TimeInterval(item.downloadedAtUnix))
+                    .formatted(date: .abbreviated, time: .shortened))
+                row("大小", Formatters.bytes(item.fileSize))
+                row("包内版本", item.version)
+                optionalRow("构建号", item.buildVersion)
+                optionalRow("商店版本 ID", item.externalVersionId)
+                optionalRow("Apple 账号", item.appleId)
+            }
+            if item.packageFormat == .ipa {
+                Section {
+                    row("适用设备", devicesText)
+                    optionalRow("编译 SDK", sdkText)
+                    optionalRow("Xcode 版本", xcodeText)
+                    NavigationLink {
+                        packagePage(showsDone: false)
+                    } label: {
+                        Label("安装包信息", systemImage: "info.circle")
+                    }
+                }
+            }
+            Section {
+                Button {
+                    dismiss()
+                    onExport()
+                } label: {
+                    Label("导出文件", systemImage: "square.and.arrow.up")
+                        .foregroundColor(.primary)
+                }
+            }
+        }
+        .navigationTitle("任务详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成") { dismiss() }
+            }
+        }
+    }
+
+    private func packagePage(showsDone: Bool) -> some View {
+        Form {
+            Section("概览") {
+                HStack {
+                    Text("客户端")
+                    Spacer(minLength: 16)
+                    HStack(spacing: 6) {
+                        Image(systemName: item.platform.systemImageName)
+                            .font(.footnote.weight(.medium))
+                        Text(clientName)
+                    }
+                    .foregroundColor(.secondary)
+                }
+                row("Bundle ID", item.bundleId)
+                row("版本", item.version)
+                optionalRow("构建号", item.buildVersion)
+                optionalRow("商店版本 ID", item.externalVersionId)
+                optionalRow("最低系统", minimumOSText)
+                optionalRow("编译 SDK", sdkText)
+                optionalRow("Xcode 版本", xcodeText)
+                row("适用设备", devicesText)
+            }
+            Section("文件") {
+                row("文件", (item.filePath as NSString).lastPathComponent)
+                row("大小", Formatters.bytes(item.fileSize))
+                row("格式", item.packageFormat == .pkg ? "PKG" : "IPA")
+                row("签名票据", item.hasSinf ? "有 (SINF)" : "无")
+                if let entryCount { row("包内文件", "\(entryCount)") }
+                row("路径", item.filePath)
+            }
+        }
+        .navigationTitle("安装包信息")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if showsDone {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
             }
-            .onAppear {
-                guard isPackage else { return }
-                let url = URL(fileURLWithPath: item.filePath)
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let count = ZipInspector.entries(of: url).count
-                    DispatchQueue.main.async { entryCount = count }
+        }
+    }
+
+    // MARK: Package facts from the IPA's Info.plist
+
+    private var devicesText: String {
+        let family = (plist["UIDeviceFamily"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+        var names: [String] = []
+        if family.contains(1) { names.append("iPhone") }
+        if family.contains(2) { names.append("iPad") }
+        if family.contains(3) { names.append("Apple TV") }
+        if family.contains(4) { names.append("Apple Watch") }
+        if family.contains(7) { names.append("Apple Vision") }
+        if names.isEmpty { return item.platform.localizedTitle }
+        return names.joined(separator: " 和 ")
+    }
+
+    private var sdkText: String? {
+        guard let sdk = plist["DTSDKName"] as? String, !sdk.isEmpty else { return nil }
+        let digits = sdk.drop { !$0.isNumber }
+        let name = digits.isEmpty ? sdk : "\(clientName) \(digits)"
+        if let build = plist["DTSDKBuild"] as? String, !build.isEmpty {
+            return "\(name) (\(build))"
+        }
+        return name
+    }
+
+    private var xcodeText: String? {
+        guard let raw = plist["DTXcode"] as? String, raw.count >= 3,
+              raw.allSatisfy(\.isNumber) else { return nil }
+        let chars = Array(raw)
+        var version = "\(chars[0])\(chars[1]).\(chars[2])"
+        if chars.count > 3, chars[3] != "0" { version += ".\(chars[3])" }
+        if let build = plist["DTXcodeBuild"] as? String, !build.isEmpty {
+            return "Xcode \(version) (\(build))"
+        }
+        return "Xcode \(version)"
+    }
+
+    private var minimumOSText: String? {
+        guard let version = plist["MinimumOSVersion"] as? String, !version.isEmpty else { return nil }
+        return "\(clientName) \(version)"
+    }
+
+    private func loadPackageFacts() {
+        guard item.packageFormat == .ipa else { return }
+        let url = URL(fileURLWithPath: item.filePath)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let facts = PackagePlistReader.infoPlist(at: url)
+            let count = ZipInspector.entries(of: url).count
+            DispatchQueue.main.async {
+                plist = facts
+                entryCount = count
+            }
+        }
+    }
+}
+
+/// Task-detail sheet for a still-running/paused task: same header and
+/// 任务信息 shape, with the live stage instead of the package rows.
+private struct ActiveTaskDetailSheet: View {
+    @ObservedObject var task: ActiveDownloadTask
+    @Environment(\.dismiss) private var dismiss
+
+    private var clientName: String {
+        switch task.platform {
+        case .iphone, .ipad: return "iOS"
+        case .appletv: return "tvOS"
+        case .macos: return "macOS"
+        case .visionos: return "visionOS"
+        }
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(title)
+            Spacer(minLength: 16)
+            Text(value)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    HStack(alignment: .center, spacing: 14) {
+                        AppArtworkView(urlString: task.artworkUrl, size: 64)
+                            .equatable()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(task.appName)
+                                .font(.body.weight(.medium))
+                                .lineLimit(2)
+                            Text(verbatim: task.versionLabel)
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 4)
+                    Text(task.stageText)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(task.failureMessage == nil ? .secondary : .red)
+                }
+                Section("任务信息") {
+                    HStack {
+                        Text("客户端")
+                        Spacer(minLength: 16)
+                        HStack(spacing: 6) {
+                            Image(systemName: task.platform.systemImageName)
+                                .font(.footnote.weight(.medium))
+                            Text(clientName)
+                        }
+                        .foregroundColor(.secondary)
+                    }
+                    row("状态", task.stageText)
+                    if let total = task.displayedTotalBytes, total > 0 {
+                        row("已下载", "\(Formatters.bytes(task.displayedBytes)) / \(Formatters.bytes(total))")
+                    } else if task.displayedBytes > 0 {
+                        row("已下载", Formatters.bytes(task.displayedBytes))
+                    }
+                    if let vid = task.externalVersionId ?? task.resolvedExternalVersionId, !vid.isEmpty {
+                        row("商店版本 ID", vid)
+                    }
+                    row("Bundle ID", task.bundleId)
+                    if !task.accountLabel.isEmpty {
+                        row("Apple 账号", task.accountLabel)
+                    }
+                    if let failure = task.failureMessage {
+                        row("未完成原因", failure)
+                    }
                 }
             }
+            .navigationTitle("任务详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+/// Reads `Payload/*.app/Info.plist` out of an IPA (ZIP central directory,
+/// stored/deflate entries only) for the package build rows.
+private enum PackagePlistReader {
+    static func infoPlist(at url: URL) -> [String: Any] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [:] }
+        defer { try? handle.close() }
+        guard let fileSize = try? handle.seekToEnd(), fileSize > 22 else { return [:] }
+        let tailLength = Swift.min(fileSize, 65_557)
+        try? handle.seek(toOffset: fileSize - tailLength)
+        guard let tail = try? handle.read(upToCount: Int(tailLength)), tail.count >= 22 else { return [:] }
+        var eocd: Int? = nil
+        for i in stride(from: tail.count - 22, through: 0, by: -1) {
+            if tail[i] == 0x50, tail[i + 1] == 0x4B, tail[i + 2] == 0x05, tail[i + 3] == 0x06 {
+                eocd = i
+                break
+            }
+        }
+        guard let eocd else { return [:] }
+        func u16(_ d: Data, _ o: Int) -> Int { Int(d[o]) | (Int(d[o + 1]) << 8) }
+        func u32(_ d: Data, _ o: Int) -> UInt64 {
+            UInt64(d[o]) | (UInt64(d[o + 1]) << 8) | (UInt64(d[o + 2]) << 16) | (UInt64(d[o + 3]) << 24)
+        }
+        let cdSize = u32(tail, eocd + 12)
+        let cdOffset = u32(tail, eocd + 16)
+        guard cdSize > 0, cdSize < 64 * 1024 * 1024 else { return [:] }
+        try? handle.seek(toOffset: cdOffset)
+        guard let cd = try? handle.read(upToCount: Int(cdSize)) else { return [:] }
+        var pos = 0
+        while pos + 46 <= cd.count {
+            guard cd[pos] == 0x50, cd[pos + 1] == 0x4B, cd[pos + 2] == 0x01, cd[pos + 3] == 0x02 else { break }
+            let method = u16(cd, pos + 10)
+            let compressed = u32(cd, pos + 20)
+            let uncompressed = u32(cd, pos + 24)
+            let nameLength = u16(cd, pos + 28)
+            let extraLength = u16(cd, pos + 30)
+            let commentLength = u16(cd, pos + 32)
+            let localOffset = u32(cd, pos + 42)
+            let nameStart = pos + 46
+            guard nameStart + nameLength <= cd.count else { break }
+            let name = String(data: cd.subdata(in: nameStart..<(nameStart + nameLength)), encoding: .utf8) ?? ""
+            let parts = name.split(separator: "/")
+            if parts.count == 3, parts[0] == "Payload", parts[1].hasSuffix(".app"),
+               parts[2] == "Info.plist",
+               let data = entryData(handle: handle, method: method,
+                                    compressed: Int(compressed), uncompressed: Int(uncompressed),
+                                    localOffset: localOffset),
+               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+               let dict = plist as? [String: Any] {
+                return dict
+            }
+            pos = nameStart + nameLength + extraLength + commentLength
+        }
+        return [:]
+    }
+
+    private static func entryData(handle: FileHandle, method: Int,
+                                  compressed: Int, uncompressed: Int,
+                                  localOffset: UInt64) -> Data? {
+        guard compressed > 0, uncompressed > 0, uncompressed < 16 * 1024 * 1024 else { return nil }
+        try? handle.seek(toOffset: localOffset)
+        guard let header = try? handle.read(upToCount: 30), header.count == 30,
+              header[0] == 0x50, header[1] == 0x4B, header[2] == 0x03, header[3] == 0x04
+        else { return nil }
+        func u16(_ d: Data, _ o: Int) -> Int { Int(d[o]) | (Int(d[o + 1]) << 8) }
+        let nameLength = u16(header, 26)
+        let extraLength = u16(header, 28)
+        try? handle.seek(toOffset: localOffset + 30 + UInt64(nameLength + extraLength))
+        guard let raw = try? handle.read(upToCount: compressed), raw.count == compressed else { return nil }
+        switch method {
+        case 0:
+            return raw
+        case 8:
+            var output = Data(count: uncompressed)
+            let decoded = output.withUnsafeMutableBytes { dst -> Int in
+                guard let dstBase = dst.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                return raw.withUnsafeBytes { src -> Int in
+                    guard let srcBase = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                    return compression_decode_buffer(
+                        dstBase, uncompressed, srcBase, raw.count, nil, COMPRESSION_ZLIB
+                    )
+                }
+            }
+            guard decoded == uncompressed else { return nil }
+            return output
+        default:
+            return nil
         }
     }
 }
