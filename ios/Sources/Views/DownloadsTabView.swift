@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 private final class ShareSheetPresenter: ObservableObject {
@@ -15,6 +16,39 @@ struct DownloadsTabView: View {
     @EnvironmentObject private var otaManager: OtaInstallManager
 
     @StateObject private var sharePresenter = ShareSheetPresenter()
+    @StateObject private var wifiServer = WiFiTransferServer()
+    @State private var detailItem: FfiDownloadedIpa?
+    @State private var infoItem: DownloadInfoItem?
+    @AppStorage("downloads.pinnedIds") private var pinnedIdsRaw: String = ""
+
+    private var pinnedIds: Set<String> {
+        Set(pinnedIdsRaw.split(separator: ",").map(String.init))
+    }
+
+    private func togglePin(_ item: FfiDownloadedIpa) {
+        var ids = pinnedIds
+        if ids.contains(item.id) { ids.remove(item.id) } else { ids.insert(item.id) }
+        pinnedIdsRaw = ids.sorted().joined(separator: ",")
+    }
+
+    private func copyLocalLink(_ item: FfiDownloadedIpa) {
+        wifiServer.start()
+        let ip = WiFiTransferServer.localIPAddress() ?? "127.0.0.1"
+        let name = (item.filePath as NSString).lastPathComponent
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        UIPasteboard.general.string = "http://\(ip):8080/file/\(encoded)"
+    }
+
+    private func ffiApp(from item: FfiDownloadedIpa) -> FfiApp {
+        FfiApp(
+            id: item.appId, bundleId: item.bundleId, name: item.displayName,
+            version: item.version, price: -1.0, currency: nil, formattedPrice: nil,
+            sellerName: nil, artworkUrl: item.artworkUrl, description: nil,
+            releaseNotes: nil, fileSizeBytes: item.fileSize, minimumOsVersion: nil,
+            primaryGenre: nil, averageRating: nil, currentVersionReleaseDate: nil,
+            platform: item.platform
+        )
+    }
 
     var body: some View {
         AdaptiveNavigationContainer {
@@ -58,12 +92,49 @@ struct DownloadsTabView: View {
                                 ForEach(downloads.completedDownloads, id: \.id) { item in
                                     CompletedIpaRow(
                                         item: item,
+                                        isPinned: pinnedIds.contains(item.id),
                                         isTrollStoreAvailable: otaManager.isTrollStoreAvailable,
                                         store: store,
                                         otaManager: otaManager,
                                         sharePresenter: sharePresenter
                                     )
                                     .equatable()
+                                    .simultaneousGesture(
+                                        LongPressGesture(minimumDuration: 0.35)
+                                            .onEnded { _ in
+                                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            }
+                                    )
+                                    .contextMenu {
+                                        Button { detailItem = item } label: {
+                                            Label("查看应用详情", systemImage: "arrow.up.forward.app")
+                                        }
+                                        Button { togglePin(item) } label: {
+                                            Label(pinnedIds.contains(item.id) ? "取消保留" : "保留此版本",
+                                                  systemImage: pinnedIds.contains(item.id) ? "pin.slash" : "pin")
+                                        }
+                                        Button { infoItem = DownloadInfoItem(item: item, isPackage: false) } label: {
+                                            Label("任务详情", systemImage: "info.circle")
+                                        }
+                                        Button { infoItem = DownloadInfoItem(item: item, isPackage: true) } label: {
+                                            Label("安装包信息", systemImage: "doc.text.magnifyingglass")
+                                        }
+                                        Button { sharePresenter.present(filePath: item.filePath) } label: {
+                                            Label("导出文件", systemImage: "square.and.arrow.up")
+                                        }
+                                        if item.supportsLocalIosInstall && item.packageFormat == .ipa {
+                                            Button { otaManager.startLoopbackOtaInstall(ipa: item, core: store.core) } label: {
+                                                Label("安装", systemImage: "arrow.down.app")
+                                            }
+                                        }
+                                        Button { copyLocalLink(item) } label: {
+                                            Label("复制本机链接", systemImage: "link")
+                                        }
+                                        Divider()
+                                        Button(role: .destructive) { store.deleteCompletedDownload(item) } label: {
+                                            Label("删除任务及文件", systemImage: "trash")
+                                        }
+                                    }
                                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                         Button(role: .destructive) {
                                             store.deleteCompletedDownload(item)
@@ -96,6 +167,22 @@ struct DownloadsTabView: View {
             .sheet(item: $sharePresenter.item) { item in
                 ActivityShareSheet(items: [item.url])
             }
+            .sheet(item: $infoItem) { info in
+                DownloadInfoSheet(item: info.item, isPackage: info.isPackage)
+            }
+            .background(
+                NavigationLink(
+                    isActive: Binding(
+                        get: { detailItem != nil },
+                        set: { if !$0 { detailItem = nil } }
+                    )
+                ) {
+                    if let detailItem {
+                        AppDetailView(app: ffiApp(from: detailItem))
+                    }
+                } label: { EmptyView() }
+                .hidden()
+            )
             .onAppear {
                 downloads.setDownloadsTabVisible(true)
             }
@@ -600,6 +687,7 @@ private struct CompletedIpaRow: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let item: FfiDownloadedIpa
+    let isPinned: Bool
     let isTrollStoreAvailable: Bool
     let store: AppStoreModel
     let otaManager: OtaInstallManager
@@ -607,6 +695,7 @@ private struct CompletedIpaRow: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item
+            && lhs.isPinned == rhs.isPinned
             && lhs.isTrollStoreAvailable == rhs.isTrollStoreAvailable
             && lhs.store === rhs.store
             && lhs.otaManager === rhs.otaManager
@@ -686,6 +775,18 @@ private struct CompletedIpaRow: View, Equatable {
                         packageFormat: item.packageFormat
                     )
                     .equatable()
+
+                    if isPinned {
+                        Label("已保留", systemImage: "pin.fill")
+                            .font(.caption2.weight(.bold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange.opacity(0.16))
+                            .foregroundColor(.orange)
+                            .clipShape(Capsule())
+                    }
 
                     if item.hasSinf {
                         Text(L10n.tr("downloads.badge.sinf"))
@@ -886,5 +987,69 @@ private struct CompletedIpaRow: View, Equatable {
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .fixedSize(horizontal: !fullWidth, vertical: false)
+    }
+}
+
+private struct DownloadInfoItem: Identifiable {
+    let id = UUID()
+    let item: FfiDownloadedIpa
+    let isPackage: Bool
+}
+
+private struct DownloadInfoSheet: View {
+    let item: FfiDownloadedIpa
+    let isPackage: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var entryCount: Int?
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(title).foregroundColor(.secondary)
+            Spacer(minLength: 16)
+            Text(value).multilineTextAlignment(.trailing).textSelection(.enabled)
+        }
+        .font(.subheadline)
+    }
+
+    var body: some View {
+        NavigationView {
+            List {
+                if isPackage {
+                    row("文件", (item.filePath as NSString).lastPathComponent)
+                    row("大小", Formatters.bytes(item.fileSize))
+                    row("格式", item.packageFormat == .pkg ? "PKG" : "IPA")
+                    row("平台", item.platform.localizedTitle)
+                    row("签名票据", item.hasSinf ? "有 (SINF)" : "无")
+                    if let entryCount { row("包内文件", "\(entryCount)") }
+                    row("路径", item.filePath)
+                } else {
+                    row("应用", item.displayName)
+                    row("状态", "已完成")
+                    row("版本", "v\(item.version)" + (item.buildVersion.map { " (\($0))" } ?? ""))
+                    if let vid = item.externalVersionId { row("版本 ID", vid) }
+                    row("Bundle ID", item.bundleId)
+                    row("产品 ID", String(item.appId))
+                    if let appleId = item.appleId, !appleId.isEmpty { row("账号", appleId) }
+                    row("下载时间", Date(timeIntervalSince1970: TimeInterval(item.downloadedAtUnix))
+                        .formatted(date: .abbreviated, time: .shortened))
+                    row("大小", Formatters.bytes(item.fileSize))
+                }
+            }
+            .navigationTitle(isPackage ? "安装包信息" : "任务详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                guard isPackage else { return }
+                let url = URL(fileURLWithPath: item.filePath)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let count = ZipInspector.entries(of: url).count
+                    DispatchQueue.main.async { entryCount = count }
+                }
+            }
+        }
     }
 }
