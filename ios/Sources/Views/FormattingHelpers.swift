@@ -826,6 +826,38 @@ struct AppArtworkView: View, Equatable {
     @State private var loadedImage: UIImage?
     @State private var loadedUrl: String?
 
+    /// Apple mzstatic artwork URLs differ only in the trailing size token
+    /// (100x100bb.jpg vs 512x512bb.jpg). Some sources (authenticated
+    /// download quote, artworkUrl100, old caches) hand us the small
+    /// rendition, which renders blurry at detail size; upgrade anything
+    /// below 512 to 512x512 at display time so every list/detail icon
+    /// is sharp regardless of which source produced the URL.
+    static func hiResArtworkUrl(_ raw: String) -> String {
+        var url = raw
+            .replacingOccurrences(of: "{w}", with: "512")
+            .replacingOccurrences(of: "{h}", with: "512")
+            .replacingOccurrences(of: "{f}", with: "jpg")
+        guard url.contains("mzstatic.com") else { return url }
+        let pattern = #"/(\d+)x(\d+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return url }
+        let nsUrl = url as NSString
+        // Rewrite from the end so earlier match ranges stay valid; in
+        // practice only the trailing size token matches.
+        for match in regex.matches(in: url, range: NSRange(location: 0, length: nsUrl.length)).reversed() {
+            let w = Int(nsUrl.substring(with: match.range(at: 1))) ?? 0
+            let h = Int(nsUrl.substring(with: match.range(at: 2))) ?? 0
+            if max(w, h) < 512 {
+                url = (url as NSString).replacingCharacters(in: match.range, with: "/512x512")
+            }
+        }
+        return url
+    }
+
+    private var resolvedUrlString: String? {
+        guard let raw = urlString, !raw.isEmpty else { return nil }
+        return Self.hiResArtworkUrl(raw)
+    }
+
     private var effectiveSize: CGFloat {
         min(max(size * 0.9, size * dynamicScale), size * 1.3)
     }
@@ -833,7 +865,7 @@ struct AppArtworkView: View, Equatable {
     var body: some View {
         let currentSize = effectiveSize
         let resolvedImage: UIImage? = {
-            guard let raw = urlString, !raw.isEmpty else { return nil }
+            guard let raw = resolvedUrlString else { return nil }
             if let cached = ArtworkImageCache.shared.cachedImage(for: raw) {
                 return cached
             }
@@ -855,8 +887,8 @@ struct AppArtworkView: View, Equatable {
             RoundedRectangle(cornerRadius: currentSize * 0.225, style: .continuous)
                 .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
-        .task(id: urlString) {
-            guard let raw = urlString, !raw.isEmpty else {
+        .task(id: resolvedUrlString) {
+            guard let raw = resolvedUrlString else {
                 loadedImage = nil
                 loadedUrl = nil
                 return

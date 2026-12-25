@@ -656,27 +656,108 @@ fn find_artwork_url(value: &plist::Value) -> Option<String> {
 }
 
 fn artwork_value_url(value: &plist::Value) -> Option<String> {
+    // Collect every rendition URL under the artwork value (the real
+    // DownloadDispatch shape is artwork-urls.default.url, often a small
+    // 100x100 rendition), keep the largest, then upgrade the mzstatic
+    // size token to 512x512 so detail/list icons are not blurry.
+    let mut urls = Vec::new();
+    collect_artwork_urls(value, &mut urls);
+    urls.into_iter()
+        .max_by_key(|u| artwork_url_dimension(u))
+        .map(|u| upgrade_artwork_url(&u))
+}
+
+fn collect_artwork_urls(value: &plist::Value, out: &mut Vec<String>) {
     match value {
-        plist::Value::String(s) if s.starts_with("http") => Some(s.clone()),
+        plist::Value::String(s) if s.starts_with("http") => out.push(s.clone()),
         plist::Value::Array(items) => {
-            let urls: Vec<&str> = items
-                .iter()
-                .filter_map(|v| v.as_string())
-                .filter(|s| s.starts_with("http"))
-                .collect();
-            // artwork-urls is ordered small-to-large; prefer a 512 rendition.
-            urls.iter()
-                .find(|u| u.contains("512"))
-                .or_else(|| urls.last())
-                .map(|u| u.to_string())
-                .or_else(|| items.iter().find_map(artwork_value_url))
+            for item in items {
+                collect_artwork_urls(item, out);
+            }
         }
-        plist::Value::Dictionary(map) => ["url", "URL", "href", "default"]
-            .iter()
-            .find_map(|k| map.get(*k).and_then(artwork_value_url))
-            .or_else(|| find_artwork_url(value)),
-        _ => None,
+        plist::Value::Dictionary(map) => {
+            for v in map.values() {
+                collect_artwork_urls(v, out);
+            }
+        }
+        _ => {}
     }
+}
+
+/// Largest `<w>x<h>` size token in an artwork URL, 0 when absent.
+fn artwork_url_dimension(url: &str) -> u32 {
+    let bytes = url.as_bytes();
+    let mut best = 0u32;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'x' {
+                let mut j = i + 1;
+                let h_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > h_start {
+                    if let (Ok(w), Ok(h)) = (
+                        url[start..i].parse::<u32>(),
+                        url[h_start..j].parse::<u32>(),
+                    ) {
+                        best = best.max(w.max(h));
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    best
+}
+
+/// Apple mzstatic artwork URLs differ only in the trailing size token
+/// (`.../100x100bb.jpg` vs `.../512x512bb.jpg`); rewrite anything below
+/// 512 up to 512x512, keep larger renditions untouched.
+fn upgrade_artwork_url(url: &str) -> String {
+    let templated = url
+        .replace("{w}", "512")
+        .replace("{h}", "512")
+        .replace("{f}", "jpg");
+    let bytes = templated.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'x' {
+                let mut j = i + 1;
+                let h_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > h_start
+                    && let (Ok(w), Ok(h)) = (
+                        templated[start..i].parse::<u32>(),
+                        templated[h_start..j].parse::<u32>(),
+                    )
+                    && w.max(h) < 512
+                {
+                    return format!("{}512x512{}", &templated[..start], &templated[j..]);
+                }
+                i = j.max(i + 1);
+                continue;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    templated
 }
 
 pub(crate) fn has_non_empty_song_list(dict: &HashMap<String, plist::Value>) -> bool {
@@ -3213,13 +3294,18 @@ mod artwork_tests {
     #[test]
     fn extracts_artwork_urls_default_url_shape() {
         // Real DownloadDispatch shape: songList[0].artwork-urls.default.url
+        // The default rendition is small (100x100); it must be upgraded to
+        // the 512x512 mzstatic rendition or icons render blurry.
         let artwork_urls = plist::Value::Dictionary(
             [(
                 "default".to_string(),
                 plist::Value::Dictionary(
                     [(
                         "url".to_string(),
-                        plist::Value::String("https://example.com/icon512.jpg".into()),
+                        plist::Value::String(
+                            "https://is1-ssl.mzstatic.com/image/thumb/Purple/v4/aa/AppIcon.png/100x100bb.jpg"
+                                .into(),
+                        ),
                     )]
                     .into_iter()
                     .collect(),
@@ -3236,7 +3322,21 @@ mod artwork_tests {
         let d = dict(vec![("songList", plist::Value::Array(vec![item]))]);
         assert_eq!(
             artwork_url_from_download_dict(&d).as_deref(),
-            Some("https://example.com/icon512.jpg")
+            Some(
+                "https://is1-ssl.mzstatic.com/image/thumb/Purple/v4/aa/AppIcon.png/512x512bb.jpg"
+            )
+        );
+    }
+
+    #[test]
+    fn keeps_larger_artwork_rendition() {
+        assert_eq!(
+            upgrade_artwork_url("https://example.com/icon/1024x1024bb.jpg"),
+            "https://example.com/icon/1024x1024bb.jpg"
+        );
+        assert_eq!(
+            upgrade_artwork_url("https://example.com/icon/{w}x{h}bb.{f}"),
+            "https://example.com/icon/512x512bb.jpg"
         );
     }
 
