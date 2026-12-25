@@ -674,6 +674,12 @@ final class AppStoreModel: ObservableObject {
     private var runningTasks: [String: (seq: UInt64, task: Task<Void, Never>)] = [:]
     private var downloadTaskSeq: UInt64 = 0
     private var purchasesSeq: UInt64 = 0
+    /// Serial queue for per-row artwork resolution from the purchased
+    /// list, so every missing-icon row can resolve on appear without
+    /// firing parallel authenticated quote requests.
+    private var purchasedArtworkQueue: Task<Void, Never>?
+    private var queuedArtworkIds: Set<Int64> = []
+    private var failedArtworkIds: Set<Int64> = []
     private var cacheRefreshSeq: UInt64 = 0
     private var downloadsRefreshSeq: UInt64 = 0
     private var lastPersistedProgressUptime: TimeInterval = 0
@@ -1325,7 +1331,12 @@ final class AppStoreModel: ObservableObject {
         do {
             let result = try await core.listPurchasedAppsWithDiagnostics()
             guard seq == purchasesSeq else { return }
-            purchasedApps = result.apps
+            // Merge already-known artwork (e.g. resolved on a detail page
+            // in an earlier session) synchronously so a reload never
+            // blanks list icons back to placeholders while the async
+            // backfill sweep is still running.
+            purchasedApps = Self.mergingCachedArtwork(into: result.apps)
+            failedArtworkIds.removeAll()
             purchasesDiagnostics = (
                 daapCount: Int(result.daapCount),
                 commerceCount: Int(result.commerceCount),
@@ -1348,6 +1359,50 @@ final class AppStoreModel: ObservableObject {
                 level: .warn,
                 category: "Library"
             )
+        }
+    }
+
+    private static let purchasedArtworkCacheKey = "purchasedArtworkCache.v1"
+
+    private static func cachedPurchasedArtwork() -> [String: String] {
+        let raw = (UserDefaults.standard.dictionary(forKey: purchasedArtworkCacheKey) as? [String: String]) ?? [:]
+        // Only remote URLs belong in the persisted cache. Local package
+        // icons are file URLs whose container path can go stale; those
+        // are re-derived from the package on each load instead.
+        return raw.filter { $0.value.hasPrefix("http://") || $0.value.hasPrefix("https://") }
+    }
+
+    /// Fill empty artwork fields from the persisted cache. Pure, so a
+    /// purchases reload can apply it before publishing the list.
+    private static func mergingCachedArtwork(into apps: [FfiPurchasedApp]) -> [FfiPurchasedApp] {
+        let cached = cachedPurchasedArtwork()
+        guard !cached.isEmpty else { return apps }
+        return apps.map { app in
+            guard (app.artworkUrl ?? "").isEmpty,
+                  let url = cached[String(app.id)], !url.isEmpty else { return app }
+            var copy = app
+            copy.artworkUrl = url
+            return copy
+        }
+    }
+
+    /// Single write-back path for resolved artwork: persist to the cache
+    /// and update the published purchased list so the library row refreshes
+    /// immediately, whichever page resolved the icon. Only fills rows that
+    /// have no artwork yet, never overwrites an existing icon.
+    private func applyPurchasedArtwork(_ found: [Int64: String]) {
+        let usable = found.filter { !$0.value.isEmpty }
+        guard !usable.isEmpty else { return }
+        var merged = Self.cachedPurchasedArtwork()
+        for (id, url) in usable where url.hasPrefix("http://") || url.hasPrefix("https://") {
+            merged[String(id)] = url
+        }
+        UserDefaults.standard.set(merged, forKey: Self.purchasedArtworkCacheKey)
+        purchasedApps = purchasedApps.map { app in
+            guard (app.artworkUrl ?? "").isEmpty, let url = usable[app.id] else { return app }
+            var copy = app
+            copy.artworkUrl = url
+            return copy
         }
     }
 
@@ -1377,10 +1432,18 @@ final class AppStoreModel: ObservableObject {
                     found[id] = local
                 }
             }
-            let cacheKey = "purchasedArtworkCache.v1"
-            if let cached = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] {
-                for id in missingIds {
-                    if let url = cached[String(id)] { found[id] = url }
+            let cached = Self.cachedPurchasedArtwork()
+            for id in missingIds {
+                if let url = cached[String(id)], !url.isEmpty { found[id] = url }
+            }
+            // Apply local/cached icons to the list right away instead of
+            // after the whole catalog sweep below, which can take minutes
+            // with a long delisted tail.
+            if !found.isEmpty {
+                let known = found
+                await MainActor.run {
+                    guard let self, seq == self.purchasesSeq else { return }
+                    self.applyPurchasedArtwork(known)
                 }
             }
             var remaining = missingIds.filter { found[$0] == nil }
@@ -1429,17 +1492,9 @@ final class AppStoreModel: ObservableObject {
                 }
             }
             guard !found.isEmpty else { return }
-            var merged = (UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String]) ?? [:]
-            for (id, url) in found { merged[String(id)] = url }
-            UserDefaults.standard.set(merged, forKey: cacheKey)
             await MainActor.run {
                 guard let self, seq == self.purchasesSeq else { return }
-                self.purchasedApps = self.purchasedApps.map { app in
-                    guard (app.artworkUrl ?? "").isEmpty, let url = found[app.id] else { return app }
-                    var copy = app
-                    copy.artworkUrl = url
-                    return copy
-                }
+                self.applyPurchasedArtwork(found)
             }
         }
     }
@@ -1515,21 +1570,44 @@ final class AppStoreModel: ObservableObject {
         return LocalPackageIcon.extractIcon(appId: id, ipaPath: record.filePath)
     }
 
-    func resolvePurchasedArtwork(id: Int64) async -> String? {
+    /// Queue artwork resolution for one purchased-list row. Generic for
+    /// every delisted / missing-icon entry: the row triggers this when it
+    /// appears (scrolling or search filtering), resolution is serialized
+    /// and de-duplicated, and a failure is not retried until the list is
+    /// reloaded. List rows use the local/cache/authenticated-quote path
+    /// only; the detail page still runs the full public-catalog fallback.
+    func requestPurchasedArtwork(id: Int64) {
+        guard let app = purchasedApps.first(where: { $0.id == id }),
+              (app.artworkUrl ?? "").isEmpty,
+              !queuedArtworkIds.contains(id),
+              !failedArtworkIds.contains(id)
+        else { return }
+        queuedArtworkIds.insert(id)
+        let previous = purchasedArtworkQueue
+        purchasedArtworkQueue = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            let resolved = await self.resolvePurchasedArtwork(id: id, quoteOnly: true)
+            self.queuedArtworkIds.remove(id)
+            if resolved == nil { self.failedArtworkIds.insert(id) }
+        }
+    }
+
+    func resolvePurchasedArtwork(id: Int64, quoteOnly: Bool = false) async -> String? {
         if let existing = purchasedApps.first(where: { $0.id == id })?.artworkUrl,
            !existing.isEmpty { return existing }
         if let local = localPackageArtwork(id: id) {
-            purchasedApps = purchasedApps.map { app in
-                guard app.id == id, (app.artworkUrl ?? "").isEmpty else { return app }
-                var copy = app
-                copy.artworkUrl = local
-                return copy
-            }
+            applyPurchasedArtwork([id: local])
             return local
         }
-        let cacheKey = "purchasedArtworkCache.v1"
-        if let cached = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String],
-           let url = cached[String(id)] { return url }
+        // Cache hit must still write back to the purchased list: the
+        // detail page shows the icon from this return value, but the
+        // library row reads purchasedApps, which a reload may have
+        // rebuilt without artwork.
+        if let url = Self.cachedPurchasedArtwork()[String(id)], !url.isEmpty {
+            applyPurchasedArtwork([id: url])
+            return url
+        }
         let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
             .lowercased()
         var artwork: String?
@@ -1540,6 +1618,8 @@ final class AppStoreModel: ObservableObject {
             let platform = purchasedApps.first(where: { $0.id == id })?.defaultPlatform ?? .iphone
             artwork = try? await core.fetchPurchasedArtwork(appId: id, platform: platform) ?? nil
         }
+        if artwork?.isEmpty == true { artwork = nil }
+        if quoteOnly, artwork == nil { return nil }
         for country in [accountCountry, "us", "cn", "hk", "tw", "jp", "gb", "gm", "fi", "in", "id", "th", "vn", "ae", "sa", "tr", "br", "mx", "es", "it"] where artwork == nil {
             guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(id)&country=\(country)"),
                   let (data, _) = try? await URLSession.shared.data(from: url),
@@ -1552,15 +1632,7 @@ final class AppStoreModel: ObservableObject {
             artwork = await Self.platformArtwork(id: id, country: accountCountry)
         }
         guard let artwork, !artwork.isEmpty else { return nil }
-        var merged = (UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String]) ?? [:]
-        merged[String(id)] = artwork
-        UserDefaults.standard.set(merged, forKey: cacheKey)
-        purchasedApps = purchasedApps.map { app in
-            guard app.id == id, (app.artworkUrl ?? "").isEmpty else { return app }
-            var copy = app
-            copy.artworkUrl = artwork
-            return copy
-        }
+        applyPurchasedArtwork([id: artwork])
         return artwork
     }
 
@@ -1906,12 +1978,7 @@ final class AppStoreModel: ObservableObject {
                 downloads.removeActiveTask(id: taskId)
                 downloads.upsertCompletedRecord(record)
                 if let local = LocalPackageIcon.extractIcon(appId: record.appId, ipaPath: record.filePath) {
-                    purchasedApps = purchasedApps.map { app in
-                        guard app.id == record.appId, (app.artworkUrl ?? "").isEmpty else { return app }
-                        var copy = app
-                        copy.artworkUrl = local
-                        return copy
-                    }
+                    applyPurchasedArtwork([record.appId: local])
                 }
                 persistActiveDownloadsNow()
                 reconcileCompletedDownloadsInBackground()

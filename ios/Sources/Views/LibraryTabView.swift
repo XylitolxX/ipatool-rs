@@ -294,6 +294,14 @@ struct LibraryTabView: View {
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .onAppear {
+            // Any missing-icon row (delisted or not) resolves its own
+            // artwork when it becomes visible, instead of waiting for a
+            // detail-page visit or the capped background backfill.
+            if (purchased.artworkUrl ?? "").isEmpty {
+                store.requestPurchasedArtwork(id: purchased.id)
+            }
+        }
 
         if selecting {
             Button {
