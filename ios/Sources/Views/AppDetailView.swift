@@ -195,7 +195,7 @@ struct AppDetailView: View {
                     Text(L10n.tr("detail.reviews.empty")).foregroundColor(.secondary)
                     Divider()
                     NavigationLink {
-                        AppReviewsView(appId: app.id,
+                        AppReviewsView(appId: UInt64(app.id),
                                        country: store.account?.countryCode ?? store.selectedCountry)
                     } label: {
                         HStack {
@@ -219,7 +219,7 @@ struct AppDetailView: View {
                     Text(L10n.tr("detail.price.hint")).foregroundColor(.secondary)
                     Divider()
                     NavigationLink {
-                        RegionPricesView(appId: app.id)
+                        RegionPricesView(appId: UInt64(app.id))
                     } label: {
                         HStack {
                             Label(L10n.tr("detail.price.compare"), systemImage: "globe")
