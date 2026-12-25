@@ -26,6 +26,54 @@ private struct ContextMenuPreviewShapeModifier: ViewModifier {
     }
 }
 
+/// Mirrors the reference downloads filter (全部/进行中/已暂停/已完成/失败).
+private enum DownloadListFilter: String, CaseIterable, Identifiable {
+    case all, active, paused, completed, failed
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .active: return "进行中"
+        case .paused: return "已暂停"
+        case .completed: return "已完成"
+        case .failed: return "失败"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .all: return "square.stack"
+        case .active: return "arrow.down.circle"
+        case .paused: return "pause.circle"
+        case .completed: return "checkmark.circle"
+        case .failed: return "exclamationmark.circle"
+        }
+    }
+    func includes(active task: ActiveDownloadTask) -> Bool {
+        switch self {
+        case .all: return true
+        case .active: return !task.isResumable
+        case .paused: return task.isPaused && task.failureMessage == nil
+        case .completed: return false
+        case .failed: return task.failureMessage != nil
+        }
+    }
+    var includesCompleted: Bool { self == .all || self == .completed }
+}
+
+/// Reference page style: 20pt between the per-item card sections and
+/// interactive keyboard dismissal, each behind its availability floor.
+private struct DownloadsListSpacingModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.listSectionSpacing(20).scrollDismissesKeyboard(.interactively)
+        } else if #available(iOS 16.0, *) {
+            content.scrollDismissesKeyboard(.interactively)
+        } else {
+            content
+        }
+    }
+}
+
 struct DownloadsTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @EnvironmentObject private var downloads: DownloadManager
@@ -36,6 +84,34 @@ struct DownloadsTabView: View {
     @State private var detailItem: FfiDownloadedIpa?
     @State private var infoItem: DownloadInfoItem?
     @AppStorage("downloads.pinnedIds") private var pinnedIdsRaw: String = ""
+    @State private var filter: DownloadListFilter = .all
+    @State private var term: String = ""
+    @FocusState private var searchFocused: Bool
+
+    private var filteredActive: [ActiveDownloadTask] {
+        downloads.activeDownloads.filter { task in
+            filter.includes(active: task)
+                && (term.isEmpty
+                    || task.appName.localizedCaseInsensitiveContains(term)
+                    || task.bundleId.localizedCaseInsensitiveContains(term)
+                    || task.versionLabel.localizedCaseInsensitiveContains(term))
+        }
+    }
+
+    private var filteredCompleted: [FfiDownloadedIpa] {
+        guard filter.includesCompleted else { return [] }
+        return downloads.completedDownloads.filter { item in
+            term.isEmpty
+                || item.displayName.localizedCaseInsensitiveContains(term)
+                || item.bundleId.localizedCaseInsensitiveContains(term)
+                || item.version.localizedCaseInsensitiveContains(term)
+        }
+    }
+
+    private var headerSummary: String {
+        let count = filteredActive.count + filteredCompleted.count
+        return filter == .all ? "\(count) 个项目" : "\(filter.title) · \(count)"
+    }
 
     private var pinnedIds: Set<String> {
         Set(pinnedIdsRaw.split(separator: ",").map(String.init))
@@ -76,7 +152,14 @@ struct DownloadsTabView: View {
                     emptyView
                 } else {
                     List {
-                        if otaManager.hasActiveSession {
+                        Section {
+                            searchInput
+                                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+
+                        if otaManager.hasActiveSession && filter == .all {
                             Section(L10n.tr("downloads.ota.section")) {
                                 ForEach(otaManager.sessions) { session in
                                     OtaSessionStatusCard(
@@ -87,76 +170,91 @@ struct DownloadsTabView: View {
                             }
                         }
 
-                        if !downloads.activeDownloads.isEmpty {
-                            Section(L10n.fmt("downloads.active.section", downloads.activeDownloads.count)) {
-                                ForEach(downloads.activeDownloads) { task in
-                                    ActiveDownloadRow(
-                                        task: task,
-                                        isDifferentFromActiveAccount: store.account?.id != task.accountId,
-                                        store: store
-                                    )
+                        if filteredActive.isEmpty && filteredCompleted.isEmpty {
+                            Section {
+                                VStack(spacing: 8) {
+                                    Text("没有匹配任务")
+                                        .font(.headline)
+                                    Text("试试其他筛选条件。")
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
+                                    Button("显示全部") { term = ""; filter = .all }
+                                        .font(.subheadline.weight(.semibold))
                                 }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
+                            } header: {
+                                listHeader
                             }
                         }
 
-                        Section(L10n.fmt("downloads.completed.section_packages", downloads.completedDownloads.count)) {
-                            if downloads.completedDownloads.isEmpty {
-                                Text(L10n.tr("downloads.completed.empty_row"))
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
-                            } else {
-                                ForEach(downloads.completedDownloads, id: \.id) { item in
-                                    CompletedIpaRow(
-                                        item: item,
-                                        isPinned: pinnedIds.contains(item.id),
-                                        isTrollStoreAvailable: otaManager.isTrollStoreAvailable,
-                                        store: store,
-                                        otaManager: otaManager,
-                                        sharePresenter: sharePresenter
-                                    )
-                                    .equatable()
-                                    .modifier(ContextMenuPreviewShapeModifier())
-                                    .contextMenu {
-                                        Button { detailItem = item } label: {
-                                            Label("查看应用详情", systemImage: "arrow.up.forward.app")
-                                        }
-                                        Button { togglePin(item) } label: {
-                                            Label(pinnedIds.contains(item.id) ? "取消保留" : "保留此版本",
-                                                  systemImage: pinnedIds.contains(item.id) ? "pin.slash" : "pin")
-                                        }
-                                        Button { infoItem = DownloadInfoItem(item: item, isPackage: false) } label: {
-                                            Label("任务详情", systemImage: "info.circle")
-                                        }
-                                        Button { infoItem = DownloadInfoItem(item: item, isPackage: true) } label: {
-                                            Label("安装包信息", systemImage: "doc.text.magnifyingglass")
-                                        }
-                                        Button { sharePresenter.present(filePath: item.filePath) } label: {
-                                            Label("导出文件", systemImage: "square.and.arrow.up")
-                                        }
-                                        if item.supportsLocalIosInstall && item.packageFormat == .ipa {
-                                            Button { otaManager.startLoopbackOtaInstall(ipa: item, core: store.core) } label: {
-                                                Label("安装", systemImage: "square.and.arrow.down")
-                                            }
-                                        }
-                                        Button { copyLocalLink(item) } label: {
-                                            Label("复制本机链接", systemImage: "link")
-                                        }
-                                        Button(role: .destructive) { store.deleteCompletedDownload(item) } label: {
-                                            Label("删除任务及文件", systemImage: "trash")
+                        ForEach(Array(filteredActive.enumerated()), id: \.element.id) { index, task in
+                            Section {
+                                ActiveDownloadRow(
+                                    task: task,
+                                    isDifferentFromActiveAccount: store.account?.id != task.accountId,
+                                    store: store
+                                )
+                            } header: {
+                                if index == 0 { listHeader }
+                            }
+                        }
+
+                        ForEach(Array(filteredCompleted.enumerated()), id: \.element.id) { index, item in
+                            Section {
+                                CompletedIpaRow(
+                                    item: item,
+                                    isPinned: pinnedIds.contains(item.id),
+                                    isTrollStoreAvailable: otaManager.isTrollStoreAvailable,
+                                    store: store,
+                                    otaManager: otaManager,
+                                    sharePresenter: sharePresenter
+                                )
+                                .equatable()
+                                .modifier(ContextMenuPreviewShapeModifier())
+                                .contextMenu {
+                                    Button { detailItem = item } label: {
+                                        Label("查看应用详情", systemImage: "arrow.up.forward.app")
+                                    }
+                                    Button { togglePin(item) } label: {
+                                        Label(pinnedIds.contains(item.id) ? "取消保留" : "保留此版本",
+                                              systemImage: pinnedIds.contains(item.id) ? "pin.slash" : "pin")
+                                    }
+                                    Button { infoItem = DownloadInfoItem(item: item, isPackage: false) } label: {
+                                        Label("任务详情", systemImage: "info.circle")
+                                    }
+                                    Button { infoItem = DownloadInfoItem(item: item, isPackage: true) } label: {
+                                        Label("安装包信息", systemImage: "doc.text.magnifyingglass")
+                                    }
+                                    Button { sharePresenter.present(filePath: item.filePath) } label: {
+                                        Label("导出文件", systemImage: "square.and.arrow.up")
+                                    }
+                                    if item.supportsLocalIosInstall && item.packageFormat == .ipa {
+                                        Button { otaManager.startLoopbackOtaInstall(ipa: item, core: store.core) } label: {
+                                            Label("安装", systemImage: "square.and.arrow.down")
                                         }
                                     }
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                        Button(role: .destructive) {
-                                            store.deleteCompletedDownload(item)
-                                        } label: {
-                                            Label(L10n.tr("common.delete"), systemImage: "trash")
-                                        }
+                                    Button { copyLocalLink(item) } label: {
+                                        Label("复制本机链接", systemImage: "link")
+                                    }
+                                    Button(role: .destructive) { store.deleteCompletedDownload(item) } label: {
+                                        Label("删除任务及文件", systemImage: "trash")
                                     }
                                 }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        store.deleteCompletedDownload(item)
+                                    } label: {
+                                        Label(L10n.tr("common.delete"), systemImage: "trash")
+                                    }
+                                }
+                            } header: {
+                                if index == 0 && filteredActive.isEmpty { listHeader }
                             }
                         }
                     }
                     .listStyle(.insetGrouped)
+                    .modifier(DownloadsListSpacingModifier())
                     .refreshable {
                         await store.refreshDownloadsAndCacheAsync()
                         otaManager.refreshCapabilities()
@@ -164,6 +262,7 @@ struct DownloadsTabView: View {
                 }
             }
             .navigationTitle(L10n.tr("downloads.nav_title"))
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -202,6 +301,62 @@ struct DownloadsTabView: View {
                 }
             }
         }
+    }
+
+
+    /// Capsule search field matching the reference SearchInput(capsule: true):
+    /// tertiary fill, 22pt radius, 44pt tall, clear button inside.
+    private var searchInput: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+            TextField("搜索名称、版本或 Bundle ID", text: $term)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit { searchFocused = false }
+            if !term.isEmpty {
+                Button { term = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(Color(.tertiaryLabel))
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("清空输入")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(minHeight: 44)
+        .background(Color(.tertiarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { searchFocused = true }
+    }
+
+    /// First-section header: item count on the left, filter menu on the right.
+    private var listHeader: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(headerSummary)
+            Spacer()
+            Menu {
+                ForEach(DownloadListFilter.allCases) { item in
+                    Button { filter = item } label: {
+                        Label(item.title, systemImage: item.symbol)
+                    }
+                    .accessibilityAddTraits(filter == item ? .isSelected : [])
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                    Text(filter.title)
+                }
+            }
+            .accessibilityLabel("筛选下载任务，当前\(filter.title)")
+        }
+        .font(.subheadline)
+        .foregroundColor(.secondary)
+        .textCase(nil)
     }
 
     private var emptyView: some View {
@@ -280,52 +435,36 @@ private struct ActiveDownloadRow: View {
                     .padding(.top, 2)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 8)
     }
 
     private var standardHeader: some View {
-        HStack(alignment: .top, spacing: 10) {
-            AppArtworkView(urlString: task.artworkUrl, size: 48)
+        HStack(alignment: .center, spacing: 14) {
+            AppArtworkView(urlString: task.artworkUrl, size: 64)
                 .equatable()
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(task.appName)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                Text(task.appName)
+                    .font(.body.weight(.medium))
+                    .lineLimit(2)
 
-                    Spacer(minLength: 4)
-
-                    if !task.isResumable {
-                        controlButtons
-                    }
-                }
-
-                HStack(spacing: 5) {
-                    PlatformBadgePill(
-                        platform: task.platform,
-                        packageFormat: task.platform == .macos ? .pkg : .ipa
-                    )
-                    .equatable()
-                    .layoutPriority(1)
-
+                HStack(spacing: 6) {
+                    Image(systemName: task.platform.systemImageName)
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .frame(minWidth: 16)
+                        .accessibilityLabel(task.platform.localizedTitle)
+                    Text(verbatim: task.versionLabel)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
                     accountBadgeView
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 4) {
-                    Text(task.bundleId)
-                        .font(.system(.caption2, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(verbatim: "·")
-                        .font(.caption2)
-                    Text(verbatim: task.versionLabel)
-                        .font(.caption2.monospacedDigit())
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-                .foregroundColor(.secondary)
+            if !task.isResumable {
+                controlButtons
             }
         }
     }
@@ -333,7 +472,7 @@ private struct ActiveDownloadRow: View {
     private var accessibilityHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                AppArtworkView(urlString: task.artworkUrl, size: 46)
+                AppArtworkView(urlString: task.artworkUrl, size: 64)
                     .equatable()
                 Spacer()
                 if !task.isResumable {
@@ -693,7 +832,6 @@ private struct OtaSessionStatusCard: View {
 }
 
 private struct CompletedIpaRow: View, Equatable {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let item: FfiDownloadedIpa
@@ -716,287 +854,138 @@ private struct CompletedIpaRow: View, Equatable {
         item.supportsLocalIosInstall && item.packageFormat == .ipa
     }
 
-    private var isWideLayout: Bool {
-        horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
-    }
-
     private var nonIosExportHint: String {
         if item.packageFormat == .pkg || item.platform == .macos {
             return L10n.tr("downloads.row.non_ios_hint_pkg")
         }
-        let platTitle = item.platform.localizedTitle
-        return L10n.fmt("downloads.row.non_ios_hint_ipa", platTitle)
-    }
-
-    private var completedMetadataSummary: String {
-        var parts = [
-            "v\(item.version)",
-            Formatters.bytes(item.fileSize),
-        ]
-        if let appleId = item.appleId, !appleId.isEmpty {
-            parts.append(appleId)
-        }
-        return parts.joined(separator: " · ")
+        return L10n.fmt("downloads.row.non_ios_hint_ipa", item.platform.localizedTitle)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if isWideLayout {
-                HStack(alignment: .center, spacing: 14) {
-                    packageHeaderContent
-                    Spacer(minLength: 12)
-                    wideActionControls
+        VStack(alignment: .leading, spacing: 12) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    heading
+                    trailingControls
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             } else {
-                packageHeaderContent
-
-                if !canInstallLocally {
-                    Text(nonIosExportHint)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                HStack(spacing: 10) {
+                    heading
+                    trailingControls
                 }
-
-                compactActionControls
             }
-
-            if isWideLayout && !canInstallLocally {
+            if !canInstallLocally {
                 Text(nonIosExportHint)
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 8)
     }
 
-    private var packageHeaderContent: some View {
-        HStack(alignment: .top, spacing: 12) {
-            AppArtworkView(urlString: item.artworkUrl, size: 52)
+    /// Reference row heading: 64pt artwork, name, platform glyph +
+    /// version · size, then the green completed status line.
+    private var heading: some View {
+        HStack(alignment: .center, spacing: 14) {
+            AppArtworkView(urlString: item.artworkUrl, size: 64)
                 .equatable()
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.displayName)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.body.weight(.medium))
                     .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 6) {
-                    PlatformBadgePill(
-                        platform: item.platform,
-                        packageFormat: item.packageFormat
-                    )
-                    .equatable()
-
-                    if isPinned {
-                        Label("已保留", systemImage: "pin.fill")
-                            .font(.caption2.weight(.bold))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.orange.opacity(0.16))
-                            .foregroundColor(.orange)
-                            .clipShape(Capsule())
-                    }
-
-                    if item.hasSinf {
-                        Text(L10n.tr("downloads.badge.sinf"))
-                            .font(.caption2.weight(.bold))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.blue.opacity(0.16))
-                            .foregroundColor(.blue)
-                            .clipShape(Capsule())
-                    }
+                    Image(systemName: item.platform.systemImageName)
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .frame(minWidth: 16)
+                        .accessibilityLabel(item.platform.localizedTitle)
+                    Text(verbatim: "v\(item.version) · \(Formatters.bytes(item.fileSize))")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
                 }
 
-                Text(item.bundleId)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark")
+                            .imageScale(.small)
+                            .accessibilityHidden(true)
+                        Text("已完成")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.green)
 
-                Text(verbatim: completedMetadataSummary)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                    if isPinned {
+                        HStack(spacing: 3) {
+                            Image(systemName: "pin.fill")
+                                .imageScale(.small)
+                                .accessibilityHidden(true)
+                            Text("已保留")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.orange)
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .contentShape(Rectangle())
     }
 
+    /// Trailing capsule like the reference AppStoreActionButton filled phase:
+    /// primary fill (white in dark mode), bold subheadline, 74pt minimum.
     @ViewBuilder
-    private var wideActionControls: some View {
-        HStack(spacing: 8) {
-            if canInstallLocally {
+    private var trailingControls: some View {
+        if canInstallLocally {
+            VStack(spacing: 6) {
                 Button {
                     otaManager.startLoopbackOtaInstall(ipa: item, core: store.core)
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.down.app.fill")
-                        Text(L10n.tr("downloads.row.install_ota"))
-                            .lineLimit(1)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 6)
+                    Text(L10n.tr("downloads.row.install_ota"))
+                        .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                        .foregroundColor(Color(.systemBackground))
+                        .padding(.horizontal, 16)
+                        .frame(minWidth: 74, minHeight: 34)
+                        .background(Color.primary, in: Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
+                .buttonStyle(.borderless)
+                .accessibilityLabel(L10n.tr("downloads.row.install_ota"))
 
                 if isTrollStoreAvailable {
                     Button {
                         otaManager.installViaTrollStore(ipa: item, core: store.core)
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "bolt.shield.fill")
-                            Text(L10n.tr("downloads.row.install_trollstore"))
-                                .lineLimit(1)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 4)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                    .tint(.purple)
-                }
-
-                exportButton(fullWidth: false)
-            } else {
-                Button {} label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "iphone.slash")
-                        Text(L10n.tr("downloads.row.install_disabled"))
-                            .lineLimit(1)
-                    }
-                    .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .disabled(true)
-
-                Button {
-                    sharePresenter.present(filePath: item.filePath)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text(L10n.tr("downloads.row.export_share"))
-                            .lineLimit(1)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    @ViewBuilder
-    private var compactActionControls: some View {
-        if canInstallLocally {
-            VStack(spacing: 8) {
-                AdaptivePairStack(spacing: 8) {
-                    Button {
-                        otaManager.startLoopbackOtaInstall(ipa: item, core: store.core)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down.app.fill")
-                            Text(L10n.tr("downloads.row.install_ota"))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                } second: {
-                    if isTrollStoreAvailable {
-                        Button {
-                            otaManager.installViaTrollStore(ipa: item, core: store.core)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "bolt.shield.fill")
-                                Text(L10n.tr("downloads.row.install_trollstore"))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                            }
+                        Text(L10n.tr("downloads.row.install_trollstore"))
                             .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        .tint(.purple)
-                    } else {
-                        exportButton(fullWidth: false)
+                            .lineLimit(1)
+                            .foregroundColor(.purple)
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: 74, minHeight: 28)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
                     }
-                }
-
-                if isTrollStoreAvailable {
-                    exportButton(fullWidth: true)
+                    .buttonStyle(.borderless)
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
         } else {
-            AdaptivePairStack(spacing: 8) {
-                Button {} label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "iphone.slash")
-                        Text(L10n.tr("downloads.row.install_disabled"))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .disabled(true)
-            } second: {
-                Button {
-                    sharePresenter.present(filePath: item.filePath)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text(L10n.tr("downloads.row.export_share"))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-            }
-        }
-    }
-
-    private func exportButton(fullWidth: Bool) -> some View {
-        Button {
-            sharePresenter.present(filePath: item.filePath)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "square.and.arrow.up")
-                Text(L10n.tr(fullWidth ? "downloads.row.export_share" : "downloads.row.export"))
+            Button {
+                sharePresenter.present(filePath: item.filePath)
+            } label: {
+                Text(L10n.tr("downloads.row.export"))
+                    .font(.subheadline.weight(.bold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 74, minHeight: 34)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
             }
-            .font(.caption.weight(.medium))
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .padding(.horizontal, fullWidth ? 0 : 4)
+            .buttonStyle(.borderless)
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .controlSize(.small)
-        .fixedSize(horizontal: !fullWidth, vertical: false)
     }
 }
 
