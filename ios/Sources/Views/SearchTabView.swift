@@ -15,6 +15,12 @@ struct SearchTabView: View {
     @State private var chartKind: ChartKind = .free
     @State private var chartApps: [ChartApp] = []
     @State private var chartGenreId: Int?
+    // Session cache per kind/country/genre, same idea as the reference's
+    // cached lists: revisiting the tab or switching back shows rows
+    // instantly instead of the card popping in after a refetch.
+    @State private var chartCache: [String: [ChartApp]] = [:]
+    @State private var chartLoadingKey: String?
+    @State private var chartFailed: Bool = false
     @AppStorage("search.recentTerms") private var recentTermsRaw: String = ""
     @State private var headerAvatar: UIImage?
 
@@ -333,9 +339,7 @@ struct SearchTabView: View {
 
                 appStoreCard
 
-                if !chartApps.isEmpty {
-                    chartCard
-                }
+                chartCard
             }
             .padding(.horizontal, 16)
             .padding(.top, 2)
@@ -549,17 +553,77 @@ struct SearchTabView: View {
             .onChange(of: chartKind) { _ in loadCharts() }
 
             VStack(spacing: 0) {
-                ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
-                    chartRow(rank: index + 1, app: app)
-                    if index < min(chartApps.count, 3) - 1 {
-                        Rectangle()
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
-                            .frame(height: 0.5)
-                            .padding(.leading, 112)
+                if chartApps.isEmpty && chartFailed {
+                    Button {
+                        chartFailed = false
+                        loadCharts()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.clockwise")
+                            Text(L10n.tr("common.retry"))
+                        }
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 217)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else if chartApps.isEmpty {
+                    // Placeholder rows with the exact geometry of chartRow,
+                    // like the reference's skeleton rows: the card keeps
+                    // its final height from the first frame and real rows
+                    // replace them in place, so nothing pops or shifts.
+                    ForEach(0..<3, id: \.self) { index in
+                        chartSkeletonRow
+                        if index < 2 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                                .frame(height: 0.5)
+                                .padding(.leading, 112)
+                        }
+                    }
+                } else {
+                    ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
+                        chartRow(rank: index + 1, app: app)
+                        if index < min(chartApps.count, 3) - 1 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                                .frame(height: 0.5)
+                                .padding(.leading, 112)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private var chartSkeletonRow: some View {
+        HStack(spacing: 12) {
+            Color.clear.frame(width: 24, height: 1)
+
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(UIColor.tertiarySystemFill))
+                .frame(width: 56, height: 56)
+
+            VStack(alignment: .leading, spacing: 4) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color(UIColor.tertiarySystemFill))
+                    .frame(width: 150, height: 13)
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color(UIColor.quaternarySystemFill))
+                    .frame(width: 72, height: 10)
+            }
+            .frame(height: 56, alignment: .center)
+
+            Spacer(minLength: 6)
+
+            Capsule()
+                .fill(Color(UIColor.tertiarySystemFill))
+                .frame(width: 52, height: 24)
+        }
+        .padding(.vertical, 8)
+        .accessibilityHidden(true)
     }
 
     private func chartRow(rank: Int, app: ChartApp) -> some View {
@@ -688,8 +752,31 @@ struct SearchTabView: View {
         let kind = chartKind
         let country = store.selectedCountry
         let genre = chartGenreId
+        let key = "\(kind.rawValue)|\(country)|\(genre.map(String.init) ?? "-")"
+        // Cached rows show immediately; the fetch below only refreshes
+        // them in place, so the card never collapses or pops back in.
+        if let cached = chartCache[key], !cached.isEmpty {
+            chartApps = cached
+            chartFailed = false
+        } else if chartLoadingKey != key {
+            // No cache for this selection: skeleton rows, never the
+            // previous chart's rows under the new selection.
+            chartApps = []
+            chartFailed = false
+        }
+        guard chartLoadingKey != key else { return }
+        chartLoadingKey = key
         Task {
             let apps = await ChartService.fetch(kind: kind, country: country, genreId: genre)
+            if chartLoadingKey == key { chartLoadingKey = nil }
+            guard !apps.isEmpty else {
+                if kind == chartKind, country == store.selectedCountry, genre == chartGenreId,
+                   chartApps.isEmpty {
+                    chartFailed = true
+                }
+                return
+            }
+            chartCache[key] = apps
             guard kind == chartKind, country == store.selectedCountry, genre == chartGenreId else {
                 return
             }
