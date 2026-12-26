@@ -4,6 +4,7 @@ struct SearchTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var query: String = ""
     @State private var results: [FfiApp] = []
@@ -15,6 +16,12 @@ struct SearchTabView: View {
     @State private var chartKind: ChartKind = .free
     @State private var chartApps: [ChartApp] = []
     @State private var chartGenreId: Int?
+    // Session cache per kind/country/genre: switching back to a chart
+    // already seen swaps instantly with a crossfade instead of blanking
+    // to a skeleton and popping in again.
+    @State private var chartCache: [String: [ChartApp]] = [:]
+    @State private var displayedChartKey: String?
+    @State private var skeletonPulse = false
     @AppStorage("search.recentTerms") private var recentTermsRaw: String = ""
     @State private var headerAvatar: UIImage?
 
@@ -48,7 +55,10 @@ struct SearchTabView: View {
                 searchMainContent
             }
             .padding(.top, 8)
-            .background(Color(UIColor.systemGroupedBackground))
+            // Full-bleed to the window edges (corners included): a
+            // safe-area-only background leaves the launch sheet showing
+            // at the corners during the opening transition.
+            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .navigationBarHidden(true)
             .onAppear { reloadHeaderAvatar() }
             .onChange(of: store.account?.id) { _ in reloadHeaderAvatar() }
@@ -333,15 +343,17 @@ struct SearchTabView: View {
 
                 appStoreCard
 
-                if !chartApps.isEmpty {
-                    chartCard
-                }
+                // Always present, like the reference: while the chart
+                // loads it holds its full height with skeleton rows, so
+                // the card never pops in late and shoves the page, and
+                // the real rows crossfade into the same geometry.
+                chartCard
             }
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 16)
         }
-        .background(Color(UIColor.systemGroupedBackground))
+        .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
         .onAppear { loadCharts() }
     }
 
@@ -549,17 +561,84 @@ struct SearchTabView: View {
             .onChange(of: chartKind) { _ in loadCharts() }
 
             VStack(spacing: 0) {
-                ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
-                    chartRow(rank: index + 1, app: app)
-                    if index < min(chartApps.count, 3) - 1 {
-                        Rectangle()
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
-                            .frame(height: 0.5)
-                            .padding(.leading, 112)
+                if chartApps.isEmpty {
+                    ForEach(0 ..< 3, id: \.self) { index in
+                        chartSkeletonRow
+                        if index < 2 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                                .frame(height: 0.5)
+                                .padding(.leading, 112)
+                        }
+                    }
+                    .transition(.opacity)
+                } else {
+                    ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
+                        chartRow(rank: index + 1, app: app)
+                            // Rows settle in one after another with a
+                            // soft spring, not a single hard cut.
+                            .transition(
+                                .opacity.combined(with: .offset(y: reduceMotion ? 0 : 10))
+                            )
+                            .animation(
+                                reduceMotion
+                                    ? .easeOut(duration: 0.2)
+                                    : .spring(response: 0.45, dampingFraction: 0.85)
+                                        .delay(Double(index) * 0.06),
+                                value: chartApps
+                            )
+                        if index < min(chartApps.count, 3) - 1 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                                .frame(height: 0.5)
+                                .padding(.leading, 112)
+                        }
                     }
                 }
             }
+            .animation(
+                reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.45, dampingFraction: 0.85),
+                value: chartApps.isEmpty
+            )
         }
+    }
+
+    // Same geometry as chartRow (24 crown + 56 artwork + two text lines
+    // + capsule, 8pt vertical padding) so the card height never changes
+    // when real rows replace the skeleton.
+    private var chartSkeletonRow: some View {
+        HStack(spacing: 12) {
+            Color.clear.frame(width: 24, height: 1)
+
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color(UIColor.systemGray5))
+                .frame(width: 56, height: 56)
+
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color(UIColor.systemGray5))
+                    .frame(width: 150, height: 13)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color(UIColor.systemGray5))
+                    .frame(width: 64, height: 11)
+            }
+
+            Spacer(minLength: 6)
+
+            Capsule()
+                .fill(Color(UIColor.systemGray5))
+                .frame(width: 52, height: 26)
+        }
+        .padding(.vertical, 8)
+        .opacity(skeletonPulse ? 0.55 : 1)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                skeletonPulse = true
+            }
+        }
+        .onDisappear { skeletonPulse = false }
+        .accessibilityHidden(true)
     }
 
     private func chartRow(rank: Int, app: ChartApp) -> some View {
@@ -688,12 +767,35 @@ struct SearchTabView: View {
         let kind = chartKind
         let country = store.selectedCountry
         let genre = chartGenreId
+        let cacheKey = "\(kind.rawValue)-\(country)-\(genre ?? 0)"
+        let entrance: Animation = reduceMotion
+            ? .easeOut(duration: 0.2)
+            : .spring(response: 0.45, dampingFraction: 0.85)
+        // Seen this chart before: swap straight to it with a crossfade,
+        // then refresh quietly underneath.
+        if let cached = chartCache[cacheKey], !cached.isEmpty, cached != chartApps {
+            displayedChartKey = cacheKey
+            withAnimation(entrance) { chartApps = cached }
+        }
         Task {
             let apps = await ChartService.fetch(kind: kind, country: country, genreId: genre)
             guard kind == chartKind, country == store.selectedCountry, genre == chartGenreId else {
                 return
             }
-            chartApps = apps
+            // A failed/empty refresh never blanks the chart it belongs
+            // to; a failed switch to a different chart falls back to
+            // the skeleton instead of showing the previous chart under
+            // the new label.
+            guard !apps.isEmpty else {
+                if displayedChartKey != cacheKey {
+                    withAnimation(entrance) { chartApps = [] }
+                }
+                return
+            }
+            chartCache[cacheKey] = apps
+            displayedChartKey = cacheKey
+            guard apps != chartApps else { return }
+            withAnimation(entrance) { chartApps = apps }
         }
     }
 

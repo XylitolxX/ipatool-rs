@@ -76,6 +76,9 @@ struct RootTabView: View {
                 .tag(RootTab.account)
                 .badge(updateChecker.hasUnseenUpdate ? Text(L10n.tr("tab.account.update_badge")) : nil)
         }
+        // Behind every tab, full-bleed to the window corners so the
+        // launch sheet never shows through at the edges mid-transition.
+        .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
         .modifier(AppLockGate())
         .overlay(alignment: .top) {
             ToastBannerOverlay(toast: store.toast)

@@ -35,7 +35,17 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: "1"
         LSRequiresIPhoneOS: true
-        UILaunchScreen: {}
+        # Launch background matches the home page grouped background
+        # (LaunchBackground = systemGroupedBackground light/dark), so the
+        # system launch crossfade does not flash a white sheet over the
+        # grey content or leave bright missing corners mid-transition.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # Same as the reference: unlock 120Hz frame pacing on ProMotion
+        # phones so launch and control animations stay fluid, not 60Hz-stepped.
+        CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
