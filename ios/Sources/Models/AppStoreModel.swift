@@ -1448,10 +1448,10 @@ final class AppStoreModel: ObservableObject {
     }
 
     private static func persistPurchasedApps(_ apps: [FfiPurchasedApp], accountId: String) {
-        let snapshot = apps.map(CachedPurchasedApp.init)
+        let cacheKey = purchasedAppsCacheKey(accountId: accountId); let snapshot = apps.map(CachedPurchasedApp.init)
         Task.detached(priority: .utility) {
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            UserDefaults.standard.set(data, forKey: purchasedAppsCacheKey(accountId: accountId))
+            UserDefaults.standard.set(data, forKey: cacheKey)
         }
     }
 
