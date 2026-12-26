@@ -43,9 +43,6 @@ targets:
           UIColorName: LaunchBackground
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
-        # Same as the reference: unlock 120Hz frame pacing on ProMotion
-        # phones so launch and control animations stay fluid, not 60Hz-stepped.
-        CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

@@ -4,7 +4,6 @@ struct SearchTabView: View {
     @EnvironmentObject private var store: AppStoreModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var query: String = ""
     @State private var results: [FfiApp] = []
@@ -16,13 +15,6 @@ struct SearchTabView: View {
     @State private var chartKind: ChartKind = .free
     @State private var chartApps: [ChartApp] = []
     @State private var chartGenreId: Int?
-    // Session cache per kind/country/genre: switching back to a chart
-    // already seen swaps instantly with a crossfade instead of blanking
-    // to a skeleton and popping in again.
-    @State private var chartCache: [String: [ChartApp]] = [:]
-    @State private var displayedChartKey: String?
-    @State private var homeAppeared = false
-    @State private var rippleStart: Date?
     @AppStorage("search.recentTerms") private var recentTermsRaw: String = ""
     @State private var headerAvatar: UIImage?
 
@@ -56,9 +48,6 @@ struct SearchTabView: View {
                 searchMainContent
             }
             .padding(.top, 8)
-            // Full-bleed to the window edges (corners included): a
-            // safe-area-only background leaves the launch sheet showing
-            // at the corners during the opening transition.
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .navigationBarHidden(true)
             .onAppear { reloadHeaderAvatar() }
@@ -337,52 +326,23 @@ struct SearchTabView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 selectorCapsules
-                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0, reduceMotion: reduceMotion))
 
                 if !recentTerms.isEmpty {
                     recentSearchesSection
-                        .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.08, reduceMotion: reduceMotion))
                 }
 
                 appStoreCard
-                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.16, reduceMotion: reduceMotion))
 
-                // Always present, like the reference: while the chart
-                // loads it holds its full height with skeleton rows, so
-                // the card never pops in late and shoves the page, and
-                // the real rows crossfade into the same geometry.
-                chartCard
-                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.24, reduceMotion: reduceMotion))
+                if !chartApps.isEmpty {
+                    chartCard
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 16)
         }
         .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
-        .overlay {
-            // Concentric ripples expanding from the center of the
-            // screen, like a calm water surface disturbed at one
-            // point; purely decorative and removed once settled.
-            if let rippleStart, !reduceMotion {
-                CenterRipple(start: rippleStart)
-            }
-        }
-        .onAppear {
-            loadCharts()
-            guard !homeAppeared else { return }
-            // No bounce: content surfaces and settles while the
-            // center ripples spread. Stays appeared afterwards so
-            // tab switches never replay it.
-            if !reduceMotion {
-                rippleStart = Date()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
-                    rippleStart = nil
-                }
-            }
-            withAnimation(.easeOut(duration: reduceMotion ? 0.2 : 0.9)) {
-                homeAppeared = true
-            }
-        }
+        .onAppear { loadCharts() }
     }
 
     private var selectorCapsules: some View {
@@ -589,84 +549,17 @@ struct SearchTabView: View {
             .onChange(of: chartKind) { _ in loadCharts() }
 
             VStack(spacing: 0) {
-                if chartApps.isEmpty {
-                    ForEach(0 ..< 3, id: \.self) { index in
-                        chartSkeletonRow
-                        if index < 2 {
-                            Rectangle()
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
-                                .frame(height: 0.5)
-                                .padding(.leading, 112)
-                        }
-                    }
-                    // Vanishes instantly: fading the skeleton out under
-                    // the incoming rows double-exposes bars over text.
-                    .transition(.identity)
-                } else {
-                    ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
-                        chartRow(rank: index + 1, app: app)
-                            // Rows surface one after another like
-                            // ripples settling: a slow ease-out fade
-                            // from a barely smaller scale, no bounce
-                            // or overshoot. Removal is a quick fade
-                            // with no delay, so switching charts
-                            // never ghosts old text under new rows.
-                            .transition(
-                                .asymmetric(
-                                    insertion: reduceMotion
-                                        ? .opacity.animation(.easeOut(duration: 0.2))
-                                        : .opacity
-                                            .combined(with: .scale(scale: 0.985))
-                                            .animation(
-                                                .easeOut(duration: 0.7)
-                                                    .delay(Double(index) * 0.09)
-                                            ),
-                                    removal: .opacity.animation(.easeOut(duration: 0.12))
-                                )
-                            )
-                        if index < min(chartApps.count, 3) - 1 {
-                            Rectangle()
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
-                                .frame(height: 0.5)
-                                .padding(.leading, 112)
-                        }
+                ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
+                    chartRow(rank: index + 1, app: app)
+                    if index < min(chartApps.count, 3) - 1 {
+                        Rectangle()
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                            .frame(height: 0.5)
+                            .padding(.leading, 112)
                     }
                 }
             }
         }
-    }
-
-    // Same geometry as chartRow (24 crown + 56 artwork + two text lines
-    // + capsule, 8pt vertical padding) so the card height never changes
-    // when real rows replace the skeleton.
-    private var chartSkeletonRow: some View {
-        HStack(spacing: 12) {
-            Color.clear.frame(width: 24, height: 1)
-
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(UIColor.systemGray5))
-                .frame(width: 56, height: 56)
-
-            VStack(alignment: .leading, spacing: 8) {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color(UIColor.systemGray5))
-                    .frame(width: 150, height: 13)
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color(UIColor.systemGray5))
-                    .frame(width: 64, height: 11)
-            }
-
-            Spacer(minLength: 6)
-
-            Capsule()
-                .fill(Color(UIColor.systemGray5))
-                .frame(width: 52, height: 26)
-        }
-        .padding(.vertical, 8)
-        // Synchronized gleam sweeping the placeholder shapes, like the
-        // reference skeleton, instead of the whole row breathing.
-        .modifier(SkeletonShimmer(enabled: !reduceMotion))
-        .accessibilityHidden(true)
     }
 
     private func chartRow(rank: Int, app: ChartApp) -> some View {
@@ -795,33 +688,12 @@ struct SearchTabView: View {
         let kind = chartKind
         let country = store.selectedCountry
         let genre = chartGenreId
-        let cacheKey = "\(kind.rawValue)-\(country)-\(genre ?? 0)"
-        let entrance: Animation = .easeOut(duration: reduceMotion ? 0.2 : 0.7)
-        // Seen this chart before: swap straight to it with a crossfade,
-        // then refresh quietly underneath.
-        if let cached = chartCache[cacheKey], !cached.isEmpty, cached != chartApps {
-            displayedChartKey = cacheKey
-            withAnimation(entrance) { chartApps = cached }
-        }
         Task {
             let apps = await ChartService.fetch(kind: kind, country: country, genreId: genre)
             guard kind == chartKind, country == store.selectedCountry, genre == chartGenreId else {
                 return
             }
-            // A failed/empty refresh never blanks the chart it belongs
-            // to; a failed switch to a different chart falls back to
-            // the skeleton instead of showing the previous chart under
-            // the new label.
-            guard !apps.isEmpty else {
-                if displayedChartKey != cacheKey {
-                    withAnimation(entrance) { chartApps = [] }
-                }
-                return
-            }
-            chartCache[cacheKey] = apps
-            displayedChartKey = cacheKey
-            guard apps != chartApps else { return }
-            withAnimation(entrance) { chartApps = apps }
+            chartApps = apps
         }
     }
 
@@ -1084,111 +956,6 @@ private struct StorefrontPickerSheet: View {
                         .foregroundColor(.accentColor)
                 }
             }
-        }
-    }
-}
-
-// MARK: - Entrance motion
-
-/// First-appear entrance for the home cards: each card surfaces from
-/// a soft blur at a barely smaller scale on a long ease-out, staggered
-/// outward, like the water surface calming after ripples pass. No
-/// spring, no overshoot. Applied once; `appeared` stays true, so
-/// returning to the tab does not replay it.
-private struct HomeEntrance: ViewModifier {
-    let appeared: Bool
-    let delay: Double
-    let reduceMotion: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(appeared ? 1 : 0)
-            .blur(radius: reduceMotion || appeared ? 0 : 7)
-            .scaleEffect(reduceMotion || appeared ? 1 : 0.985)
-            .animation(
-                reduceMotion
-                    ? .easeOut(duration: 0.2)
-                    : .easeOut(duration: 1.0).delay(delay),
-                value: appeared
-            )
-    }
-}
-
-/// Concentric rings expanding from the center of the screen and
-/// fading as they spread, like ripples on calm water. Driven by
-/// TimelineView from a fixed start date so every ring stays in sync;
-/// the caller removes the view once the last ring has faded.
-private struct CenterRipple: View {
-    let start: Date
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        GeometryReader { geo in
-            TimelineView(.animation) { timeline in
-                let elapsed = timeline.date.timeIntervalSince(start)
-                let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
-                let maxRadius = max(geo.size.width, geo.size.height) * 0.75
-                ZStack {
-                    ForEach(0 ..< 4, id: \.self) { ring in
-                        let progress = (elapsed - Double(ring) * 0.28) / 1.7
-                        if progress > 0, progress < 1 {
-                            // Ease-out expansion: fast at first, then
-                            // slowing as the ripple spreads and fades.
-                            let eased = 1 - pow(1 - progress, 3)
-                            Circle()
-                                .strokeBorder(
-                                    Color(red: 0.35, green: 0.62, blue: 0.95)
-                                        .opacity((colorScheme == .dark ? 0.30 : 0.38) * (1 - progress)),
-                                    lineWidth: 1.6 * (1 - progress) + 0.4
-                                )
-                                .frame(
-                                    width: maxRadius * 2 * eased,
-                                    height: maxRadius * 2 * eased
-                                )
-                                .position(center)
-                        }
-                    }
-                }
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-/// A soft highlight band sweeping left to right across skeleton shapes,
-/// masked to the shapes themselves. Driven by TimelineView so every
-/// skeleton row stays in sync without repeat-forever state animations.
-private struct SkeletonShimmer: ViewModifier {
-    let enabled: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.overlay {
-                GeometryReader { geo in
-                    TimelineView(.animation) { timeline in
-                        let cycle = 1.4
-                        let phase = timeline.date.timeIntervalSinceReferenceDate
-                            .truncatingRemainder(dividingBy: cycle) / cycle
-                        LinearGradient(
-                            colors: [
-                                .clear,
-                                Color.white.opacity(colorScheme == .dark ? 0.10 : 0.45),
-                                .clear,
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: geo.size.width * 0.55)
-                        .offset(x: (phase * 1.9 - 0.7) * geo.size.width)
-                    }
-                }
-                .mask { content }
-                .allowsHitTesting(false)
-            }
-        } else {
-            content
         }
     }
 }
