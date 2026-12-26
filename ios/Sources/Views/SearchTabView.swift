@@ -21,7 +21,7 @@ struct SearchTabView: View {
     // to a skeleton and popping in again.
     @State private var chartCache: [String: [ChartApp]] = [:]
     @State private var displayedChartKey: String?
-    @State private var skeletonPulse = false
+    @State private var homeAppeared = false
     @AppStorage("search.recentTerms") private var recentTermsRaw: String = ""
     @State private var headerAvatar: UIImage?
 
@@ -336,25 +336,38 @@ struct SearchTabView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 selectorCapsules
+                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0, reduceMotion: reduceMotion))
 
                 if !recentTerms.isEmpty {
                     recentSearchesSection
+                        .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.025, reduceMotion: reduceMotion))
                 }
 
                 appStoreCard
+                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.05, reduceMotion: reduceMotion))
 
                 // Always present, like the reference: while the chart
                 // loads it holds its full height with skeleton rows, so
                 // the card never pops in late and shoves the page, and
                 // the real rows crossfade into the same geometry.
                 chartCard
+                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.10, reduceMotion: reduceMotion))
             }
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 16)
         }
         .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
-        .onAppear { loadCharts() }
+        .onAppear {
+            loadCharts()
+            guard !homeAppeared else { return }
+            // One gentle overshoot as the system launch zoom settles;
+            // stays appeared afterwards so tab switches never replay it.
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2)
+                                       : .spring(response: 0.5, dampingFraction: 0.72)) {
+                homeAppeared = true
+            }
+        }
     }
 
     private var selectorCapsules: some View {
@@ -571,21 +584,32 @@ struct SearchTabView: View {
                                 .padding(.leading, 112)
                         }
                     }
-                    .transition(.opacity)
+                    // Vanishes instantly: fading the skeleton out under
+                    // the incoming rows double-exposes bars over text.
+                    .transition(.identity)
                 } else {
                     ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
                         chartRow(rank: index + 1, app: app)
-                            // Rows settle in one after another with a
-                            // soft spring, not a single hard cut.
+                            // Rows pop in one after another: scale up
+                            // from 0.88 on an underdamped spring so each
+                            // overshoots slightly and settles (the Q
+                            // bounce), instead of a flat fade-and-rise.
+                            // Removal is a quick fade with no delay, so
+                            // switching charts never ghosts old text
+                            // under the new rows.
                             .transition(
-                                .opacity.combined(with: .offset(y: reduceMotion ? 0 : 10))
-                            )
-                            .animation(
-                                reduceMotion
-                                    ? .easeOut(duration: 0.2)
-                                    : .spring(response: 0.45, dampingFraction: 0.85)
-                                        .delay(Double(index) * 0.06),
-                                value: chartApps
+                                .asymmetric(
+                                    insertion: reduceMotion
+                                        ? .opacity.animation(.easeOut(duration: 0.2))
+                                        : .opacity
+                                            .combined(with: .scale(scale: 0.88))
+                                            .combined(with: .offset(y: 8))
+                                            .animation(
+                                                .spring(response: 0.42, dampingFraction: 0.58)
+                                                    .delay(Double(index) * 0.055)
+                                            ),
+                                    removal: .opacity.animation(.easeOut(duration: 0.12))
+                                )
                             )
                         if index < min(chartApps.count, 3) - 1 {
                             Rectangle()
@@ -596,10 +620,6 @@ struct SearchTabView: View {
                     }
                 }
             }
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.45, dampingFraction: 0.85),
-                value: chartApps.isEmpty
-            )
         }
     }
 
@@ -630,14 +650,9 @@ struct SearchTabView: View {
                 .frame(width: 52, height: 26)
         }
         .padding(.vertical, 8)
-        .opacity(skeletonPulse ? 0.55 : 1)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                skeletonPulse = true
-            }
-        }
-        .onDisappear { skeletonPulse = false }
+        // Synchronized gleam sweeping the placeholder shapes, like the
+        // reference skeleton, instead of the whole row breathing.
+        .modifier(SkeletonShimmer(enabled: !reduceMotion))
         .accessibilityHidden(true)
     }
 
@@ -770,7 +785,7 @@ struct SearchTabView: View {
         let cacheKey = "\(kind.rawValue)-\(country)-\(genre ?? 0)"
         let entrance: Animation = reduceMotion
             ? .easeOut(duration: 0.2)
-            : .spring(response: 0.45, dampingFraction: 0.85)
+            : .spring(response: 0.42, dampingFraction: 0.58)
         // Seen this chart before: swap straight to it with a crossfade,
         // then refresh quietly underneath.
         if let cached = chartCache[cacheKey], !cached.isEmpty, cached != chartApps {
@@ -1058,6 +1073,68 @@ private struct StorefrontPickerSheet: View {
                         .foregroundColor(.accentColor)
                 }
             }
+        }
+    }
+}
+
+// MARK: - Entrance motion
+
+/// First-appear entrance for the home cards: a small scale/offset on an
+/// underdamped spring, staggered per card, so the page settles with a
+/// slight overshoot as the system launch zoom finishes. Applied once;
+/// `appeared` stays true, so returning to the tab does not replay it.
+private struct HomeEntrance: ViewModifier {
+    let appeared: Bool
+    let delay: Double
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(appeared ? 1 : 0)
+            .scaleEffect(reduceMotion || appeared ? 1 : 0.96)
+            .offset(y: reduceMotion || appeared ? 0 : 14)
+            .animation(
+                reduceMotion
+                    ? .easeOut(duration: 0.2)
+                    : .spring(response: 0.5, dampingFraction: 0.72).delay(delay),
+                value: appeared
+            )
+    }
+}
+
+/// A soft highlight band sweeping left to right across skeleton shapes,
+/// masked to the shapes themselves. Driven by TimelineView so every
+/// skeleton row stays in sync without repeat-forever state animations.
+private struct SkeletonShimmer: ViewModifier {
+    let enabled: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.overlay {
+                GeometryReader { geo in
+                    TimelineView(.animation) { timeline in
+                        let cycle = 1.4
+                        let phase = timeline.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: cycle) / cycle
+                        LinearGradient(
+                            colors: [
+                                .clear,
+                                Color.white.opacity(colorScheme == .dark ? 0.10 : 0.45),
+                                .clear,
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: geo.size.width * 0.55)
+                        .offset(x: (phase * 1.9 - 0.7) * geo.size.width)
+                    }
+                }
+                .mask { content }
+                .allowsHitTesting(false)
+            }
+        } else {
+            content
         }
     }
 }
