@@ -1436,7 +1436,7 @@ final class AppStoreModel: ObservableObject {
         }
     }
 
-    private static func purchasedAppsCacheKey(accountId: String) -> String {
+    nonisolated private static func purchasedAppsCacheKey(accountId: String) -> String {
         "purchasedAppsCache.v1.\(accountId)"
     }
 
