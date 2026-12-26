@@ -674,6 +674,13 @@ final class AppStoreModel: ObservableObject {
     private var runningTasks: [String: (seq: UInt64, task: Task<Void, Never>)] = [:]
     private var downloadTaskSeq: UInt64 = 0
     private var purchasesSeq: UInt64 = 0
+    /// Account whose cached list already triggered a background refresh
+    /// this launch (stale-while-revalidate, like iPadn).
+    private var purchasesRevalidatedAccountId: String?
+    /// IDs whose artwork backfill was already attempted this launch;
+    /// delisted apps never resolve publicly, so retrying every reload
+    /// only hammers Lookup (iPadn attempts each ID once per launch).
+    private var artworkBackfillAttemptedIds: Set<Int64> = []
     /// Serial queue for per-row artwork resolution from the purchased
     /// list, so every missing-icon row can resolve on appear without
     /// firing parallel authenticated quote requests.
@@ -711,6 +718,10 @@ final class AppStoreModel: ObservableObject {
             )
             self.account = current
             self.accounts = listedAccounts
+            if let current, let cached = Self.loadCachedPurchasedApps(accountId: current.id), !cached.isEmpty {
+                self.purchasedApps = Self.mergingCachedArtwork(into: cached)
+                self.hasLoadedPurchases = true
+            }
             self.deviceGuid = initialized.deviceGuid()
             self.storefronts = supportedStorefronts
             if let acctCountry = current?.countryCode, !acctCountry.isEmpty {
@@ -1146,7 +1157,7 @@ final class AppStoreModel: ObservableObject {
         }
         do {
             let info = try await core.login(email: email, password: password, authCode: authCode)
-            resetPurchasedApps()
+            resetPurchasedApps(accountId: info.id)
             account = info
             accounts = core.listAccounts()
             if !info.countryCode.isEmpty, selectedCountry != info.countryCode {
@@ -1174,7 +1185,7 @@ final class AppStoreModel: ObservableObject {
         }
         do {
             let switched = try core.switchAccount(accountId: id)
-            resetPurchasedApps()
+            resetPurchasedApps(accountId: switched.id)
             account = switched
             accounts = core.listAccounts()
             if !switched.countryCode.isEmpty, selectedCountry != switched.countryCode {
@@ -1227,7 +1238,7 @@ final class AppStoreModel: ObservableObject {
             }
             let nextActive = try core.removeAccount(accountId: id)
             if nextActive?.id != previousActiveId {
-                resetPurchasedApps()
+                resetPurchasedApps(accountId: nextActive?.id)
             }
             account = nextActive
             accounts = core.listAccounts()
@@ -1248,17 +1259,18 @@ final class AppStoreModel: ObservableObject {
         removeAccount(id: activeId)
     }
 
-    private func resetPurchasedApps() {
+    private func resetPurchasedApps(accountId: String? = nil) {
         purchasesSeq &+= 1
-        if !purchasedApps.isEmpty {
-            purchasedApps = []
-        }
+        purchasesRevalidatedAccountId = nil
+        artworkBackfillAttemptedIds.removeAll()
+        // Show the incoming account's cached list immediately instead of
+        // a blank spinner while the full history re-syncs in background.
+        let cached = accountId.flatMap { Self.loadCachedPurchasedApps(accountId: $0) } ?? []
+        purchasedApps = Self.mergingCachedArtwork(into: cached)
         if isLoadingPurchases {
             isLoadingPurchases = false
         }
-        if hasLoadedPurchases {
-            hasLoadedPurchases = false
-        }
+        hasLoadedPurchases = !cached.isEmpty
         if purchasesError != nil {
             purchasesError = nil
         }
@@ -1311,7 +1323,12 @@ final class AppStoreModel: ObservableObject {
     }
 
     func reloadPurchasedAppsAsync(forceRefresh: Bool = true) async {
-        guard forceRefresh || (!isLoadingPurchases && !hasLoadedPurchases && purchasesError == nil) else {
+        // Cached list is already on screen: refresh once per account per
+        // launch in the background instead of blocking on a full sync.
+        let needsRevalidation = hasLoadedPurchases
+            && purchasesRevalidatedAccountId != account?.id
+        guard forceRefresh || (!isLoadingPurchases && purchasesError == nil
+            && (!hasLoadedPurchases || needsRevalidation)) else {
             return
         }
         guard let core else {
@@ -1325,6 +1342,7 @@ final class AppStoreModel: ObservableObject {
 
         purchasesSeq &+= 1
         let seq = purchasesSeq
+        purchasesRevalidatedAccountId = account?.id
         isLoadingPurchases = true
         purchasesError = nil
 
@@ -1344,6 +1362,9 @@ final class AppStoreModel: ObservableObject {
             )
             hasLoadedPurchases = true
             isLoadingPurchases = false
+            if let accountId = account?.id {
+                Self.persistPurchasedApps(purchasedApps, accountId: accountId)
+            }
             backfillPurchasedArtwork(seq: seq)
             let refreshedAccount = core.currentAccount()
             if account != refreshedAccount {
@@ -1353,7 +1374,11 @@ final class AppStoreModel: ObservableObject {
         } catch {
             guard seq == purchasesSeq else { return }
             isLoadingPurchases = false
-            purchasesError = Formatters.friendlyError(error)
+            // Keep showing the cached list when a background revalidation
+            // fails; only surface the error on an empty screen.
+            if purchasedApps.isEmpty {
+                purchasesError = Formatters.friendlyError(error)
+            }
             DiagnosticLogger.shared.log(
                 "Load purchased apps failed: \(error.localizedDescription)",
                 level: .warn,
@@ -1363,6 +1388,72 @@ final class AppStoreModel: ObservableObject {
     }
 
     private static let purchasedArtworkCacheKey = "purchasedArtworkCache.v1"
+
+    /// Persisted purchased list per account, shown instantly on launch /
+    /// account switch while a fresh sync runs behind it (iPadn keeps the
+    /// same owned-by-account cache; without it every visit waited for
+    /// DAAP + 19 years of Commerce history before showing anything).
+    private struct CachedPurchasedApp: Codable, Sendable {
+        var id: Int64
+        var bundleId: String
+        var name: String
+        var version: String?
+        var artworkUrl: String?
+        var purchaseDate: String?
+        var purchaseDateUnix: Int64?
+        var platforms: [String]
+        var defaultPlatform: String
+
+        init(_ app: FfiPurchasedApp) {
+            id = app.id
+            bundleId = app.bundleId
+            name = app.name
+            version = app.version
+            artworkUrl = app.artworkUrl
+            purchaseDate = app.purchaseDate
+            purchaseDateUnix = app.purchaseDateUnix
+            platforms = app.platforms.map { "\($0)" }
+            defaultPlatform = "\(app.defaultPlatform)"
+        }
+
+        var ffi: FfiPurchasedApp {
+            func platform(_ raw: String) -> FfiPlatform {
+                switch raw {
+                case "ipad": return .ipad
+                case "appletv": return .appletv
+                case "macos": return .macos
+                case "visionos": return .visionos
+                default: return .iphone
+                }
+            }
+            return FfiPurchasedApp(
+                id: id, bundleId: bundleId, name: name, version: version,
+                artworkUrl: artworkUrl, purchaseDate: purchaseDate,
+                purchaseDateUnix: purchaseDateUnix,
+                platforms: platforms.map(platform),
+                defaultPlatform: platform(defaultPlatform)
+            )
+        }
+    }
+
+    private static func purchasedAppsCacheKey(accountId: String) -> String {
+        "purchasedAppsCache.v1.\(accountId)"
+    }
+
+    private static func loadCachedPurchasedApps(accountId: String) -> [FfiPurchasedApp]? {
+        guard let data = UserDefaults.standard.data(forKey: purchasedAppsCacheKey(accountId: accountId)),
+              let decoded = try? JSONDecoder().decode([CachedPurchasedApp].self, from: data)
+        else { return nil }
+        return decoded.map(\.ffi)
+    }
+
+    private static func persistPurchasedApps(_ apps: [FfiPurchasedApp], accountId: String) {
+        let snapshot = apps.map(CachedPurchasedApp.init)
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            UserDefaults.standard.set(data, forKey: purchasedAppsCacheKey(accountId: accountId))
+        }
+    }
 
     private static func cachedPurchasedArtwork() -> [String: String] {
         let raw = (UserDefaults.standard.dictionary(forKey: purchasedArtworkCacheKey) as? [String: String]) ?? [:]
@@ -1414,9 +1505,10 @@ final class AppStoreModel: ObservableObject {
     /// the placeholder until a download provides the package icon.
     private func backfillPurchasedArtwork(seq: UInt64) {
         let missingIds = purchasedApps
-            .filter { ($0.artworkUrl ?? "").isEmpty }
+            .filter { ($0.artworkUrl ?? "").isEmpty && !artworkBackfillAttemptedIds.contains($0.id) }
             .map { $0.id }
         guard !missingIds.isEmpty else { return }
+        artworkBackfillAttemptedIds.formUnion(missingIds)
         let accountCountry = (account?.countryCode.isEmpty == false ? account!.countryCode : selectedCountry)
             .lowercased()
         let localRecords = downloads.completedDownloads
@@ -1447,7 +1539,10 @@ final class AppStoreModel: ObservableObject {
                 }
             }
             var remaining = missingIds.filter { found[$0] == nil }
-            let countries = [accountCountry, "us", "cn", "hk", "tw", "jp", "gb", "sg", "ca", "au", "kr", "de", "fr", "gm", "fi", "in", "id", "th", "vn", "ph", "my", "ae", "sa", "tr", "ru", "br", "mx", "es", "it", "nl", "se", "no", "dk", "pl", "nz", "za", "ng", "ke", "eg", "pk", "bd", "lk", "np", "kh", "mm", "la", "bn", "mo", "mn", "kz", "uz", "ua", "ro", "cz", "hu", "gr", "pt", "ie", "at", "ch", "be", "il", "qa", "kw", "om", "bh", "jo", "lb", "iq", "af", "gh", "tz", "ug", "sn", "ci", "cm", "zm", "ao", "mz", "mg", "ml", "bf", "ne", "td", "so", "er", "dj", "mr", "tg", "bj", "rw", "bi", "mw", "ls", "sz", "bw", "na", "mu", "sc", "cv", "st", "gq", "ga", "cg", "cd", "cf", "ss", "sd", "et", "ly", "tn", "dz", "ma"]
+            // Account storefront first, then the major storefronts a delisted
+            // app may still be listed in. The old ~100-country sweep took
+            // minutes of serial requests and starved the list refresh.
+            let countries = [accountCountry, "us", "cn", "hk", "tw", "jp", "kr", "gb", "sg", "ca", "au", "de", "fr"]
                 .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             for country in countries where !remaining.isEmpty {
                 for chunkStart in stride(from: 0, to: remaining.count, by: 100) {
@@ -1467,6 +1562,13 @@ final class AppStoreModel: ObservableObject {
                     }
                 }
                 remaining = remaining.filter { found[$0] == nil }
+                // Publish each storefront's hits right away instead of
+                // waiting for the whole sweep to finish.
+                let knownSoFar = found
+                await MainActor.run {
+                    guard let self, seq == self.purchasesSeq else { return }
+                    self.applyPurchasedArtwork(knownSoFar)
+                }
             }
             // Per-app catalogs for the rest, capped so a huge delisted tail
             // does not hammer Apple; the detail page resolves its own app.

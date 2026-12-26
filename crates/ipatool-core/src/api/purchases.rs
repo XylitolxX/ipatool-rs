@@ -1094,12 +1094,17 @@ async fn list_commerce_purchase_history_at(
             .map(|&year| CommerceYearWork::FullYear(year)),
     );
 
-    for batch in work.chunks(COMMERCE_YEAR_CONCURRENCY) {
-        let futures: Vec<_> = batch
-            .iter()
-            .map(|item| fetch_commerce_year_work(client, account, host, item))
-            .collect();
-        for result in futures_util::future::join_all(futures).await {
+    // Sliding window instead of fixed batches: a slow year must not hold
+    // up the next ones behind a join_all barrier (iPadn refills its task
+    // group the same way).
+    {
+        use futures_util::stream::{FuturesUnordered, StreamExt};
+        let mut pending = FuturesUnordered::new();
+        let mut work_iter = work.iter();
+        for item in work_iter.by_ref().take(COMMERCE_YEAR_CONCURRENCY) {
+            pending.push(fetch_commerce_year_work(client, account, host, item));
+        }
+        while let Some(result) = pending.next().await {
             match result {
                 Ok(year_apps) => {
                     any_success = true;
@@ -1107,6 +1112,9 @@ async fn list_commerce_purchase_history_at(
                 }
                 Err(e) if e.is_token_expired() => return Err(e),
                 Err(e) => last_error = Some(e),
+            }
+            if let Some(item) = work_iter.next() {
+                pending.push(fetch_commerce_year_work(client, account, host, item));
             }
         }
     }
