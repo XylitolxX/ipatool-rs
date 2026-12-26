@@ -5,7 +5,7 @@
 # 3. Generates fresh Swift UniFFI bindings (`ios/Generated/ipatool_ffi.swift` & `.h`)
 # 4. Generates `ios/IpatoolIOS.xcodeproj` with XcodeGen and builds `IpatoolIOS.app`, versioned
 #    as the workspace version in `Cargo.toml` (`MARKETING_VERSION`)
-# 5. Applies ad-hoc signature (`codesign --sign -`) and packages `ipatool-ios.ipa`
+# 5. Applies ad-hoc signature (`codesign --sign -`) and packages `IPATooL.ipa`
 
 set -euo pipefail
 
@@ -113,12 +113,12 @@ if [[ "$BUILT_VERSION" != "$APP_VERSION" ]]; then
     exit 1
 fi
 
-echo "==> [5/5] Applying ad-hoc signature & packaging ipatool-ios.ipa"
+echo "==> [5/5] Applying ad-hoc signature & packaging IPATooL.ipa"
 codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 
 STAGE_DIR="$REPO_ROOT/build/ipa-stage"
-OUT_IPA="${OUT_IPA:-$REPO_ROOT/build/ipatool-ios.ipa}"
+OUT_IPA="${OUT_IPA:-$REPO_ROOT/build/IPATooL.ipa}"
 rm -rf "$STAGE_DIR" "$OUT_IPA"
 mkdir -p "$STAGE_DIR/Payload" "$(dirname "$OUT_IPA")"
 cp -R "$APP_PATH" "$STAGE_DIR/Payload/IpatoolIOS.app"

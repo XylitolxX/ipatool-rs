@@ -42,7 +42,7 @@
 - **多账户秒切**：为不同地区的 Apple ID 设置别名（`us`、`jp`），在 TUI、CLI 与 iOS 客户端一键切换，告别反复退出重登，且绝不中断后台下载。
 - **5 平台全覆盖 + 下架应用找回**：下载并降级 iOS、iPadOS、tvOS、visionOS（`.ipa`）与 macOS（`.pkg`），内置 Apple DAAP **已购与下架资料库**。
 - **交互式 TUI**：运行 `ipatool` 即可在键盘界面内完成搜索、已购库筛选、多任务并发下载、账号切换，以及按 **`v`** 一键查看历史版本。
-- **免越狱免 JIT 原生 iOS 客户端**：安装 `ipatool-ios.ipa`（~5 MB，中英双语），日常可直接在 iPhone / iPad 上原地下载、降级并**免装根证书一键直装**（覆盖 iOS 15+，断网自动回退本地 CA 离线安装），同时兼容 TrollStore。
+- **免越狱免 JIT 原生 iOS 客户端**：安装 `IPATooL.ipa`（~5 MB，中英双语），日常可直接在 iPhone / iPad 上原地下载、降级并**免装根证书一键直装**（覆盖 iOS 15+，断网自动回退本地 CA 离线安装），同时兼容 TrollStore。
 - **免证书局域网扫码无线安装（OTA）**：在 TUI 按 `i`（或运行 `ipatool install`）直接弹出终端二维码，Wi-Fi 局域网免证书隔空秒装（默认明文 HTTP 局域网传输；如需全程本地 CA HTTPS 加密或自建清单服务，可传 `--reflector off|<https://...>` 或设置 `IPATOOL_OTA_REFLECTOR`，断网及 Tailscale 自动回退本地 CA 加密传输）。
 - **极致轻量稳健**：~3 MB 纯原生 Rust 二进制、零 GC、`O(1)` 流式断点续传、零重压缩 IPA 修补、~42 MB 轻量 C-ABI 签名缓存。
 
@@ -57,7 +57,7 @@
 | **历史旧版与断点续传** | ✅ 仅 CLI | ✅ CLI + TUI（按 `v` 选旧版）+ iOS + HTTP `Range` 续传 |
 | **5 平台（`.ipa` 与 macOS `.pkg`）** | ✅ 支持 | ✅ iPhone / iPad / tvOS / visionOS `.ipa` + 完整解密 macOS `.pkg` |
 | **局域网扫码无线安装** | ❌ 不支持 | ✅ 内置 `itms-services://` 服务 + 终端二维码（按 `i` / `ipatool install`） |
-| **免越狱免 JIT 原生 iOS 客户端** | ❌ 仅桌面端 CLI | ✅ 独立 SwiftUI `ipatool-ios.ipa`（Unicorn-TCI，回环 OTA 与 TrollStore） |
+| **免越狱免 JIT 原生 iOS 客户端** | ❌ 仅桌面端 CLI | ✅ 独立 SwiftUI `IPATooL.ipa`（Unicorn-TCI，回环 OTA 与 TrollStore） |
 | **体积与资源占用** | ~25–27 MB · Go GC + ~78 MB IPSW/ObjC 桥接 | ✅ **~3 MB** · 零 GC Rust + ~42 MB C-ABI + 零重压缩修补 |
 | **可复用核心库** | Go 内部包 | ✅ 独立异步 `ipatool-core` Crate |
 
@@ -94,7 +94,7 @@ mise use -g "ubi:Kosthi/ipatool-rs[exe=ipatool]"
 
 ### iOS 客户端
 
-独立 SwiftUI 客户端（`ipatool-ios.ipa`，约 5 MB，中英双语）——**免 JIT、免越狱**，安装后日常即可独立在手机上运行：
+独立 SwiftUI 客户端（`IPATooL.ipa`，约 5 MB，中英双语）——**免 JIT、免越狱**，安装后日常即可独立在手机上运行：
 
 <p align="center">
   <a href="media/ios-showcase-zh.jpg"><img src="media/ios-showcase-zh.jpg" alt="ipatool iOS 客户端预览 — 免 JIT App Store 应用下载与降级" width="840"></a>
@@ -103,12 +103,12 @@ mise use -g "ubi:Kosthi/ipatool-rs[exe=ipatool]"
 <p>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json&amp;r=sidestore"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E6%B7%BB%E5%8A%A0-SideStore-8E5FF5?style=for-the-badge" alt="一键添加到 SideStore"></a>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E6%B7%BB%E5%8A%A0-AltStore%20%2F%20LiveContainer%20%2F%20Feather-1A73ED?style=for-the-badge" alt="一键添加到 AltStore / LiveContainer / Feather"></a>
-  <a href="https://github.com/Kosthi/ipatool-rs/releases/latest/download/ipatool-ios.ipa"><img src="https://img.shields.io/badge/%E7%9B%B4%E6%8E%A5%E4%B8%8B%E8%BD%BD-ipatool--ios.ipa-2EA44F?style=for-the-badge" alt="直接下载 ipatool-ios.ipa"></a>
+  <a href="https://github.com/XylitolxX/IPATooL/releases/latest/download/IPATooL.ipa"><img src="https://img.shields.io/badge/%E7%9B%B4%E6%8E%A5%E4%B8%8B%E8%BD%BD-IPATooL.ipa-2EA44F?style=for-the-badge" alt="直接下载 IPATooL.ipa"></a>
 </p>
 
 - **SideStore / AltStore / LiveContainer / Feather / TrollApps** 软件源：`https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json`
-- **LiveContainer** *（推荐，不占 3 个免费 App 额度）*：直接导入 `ipatool-ios.ipa`，无需开启 JIT。
-- **TrollStore** *（iOS 14.0–17.0）* 与 **PlayCover** *（Apple Silicon Mac）*：直接安装 `ipatool-ios.ipa`（TrollStore 支持免装根证书一键直装）。
+- **LiveContainer** *（推荐，不占 3 个免费 App 额度）*：直接导入 `IPATooL.ipa`，无需开启 JIT。
+- **TrollStore** *（iOS 14.0–17.0）* 与 **PlayCover** *（Apple Silicon Mac）*：直接安装 `IPATooL.ipa`（TrollStore 支持免装根证书一键直装）。
 - *首次登录会一次性缓存约 35 MB Apple 签名组件。macOS 源码构建执行 `./scripts/build-ios-ipa.sh`。*
 
 ## 快速开始

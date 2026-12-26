@@ -23,8 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-IPA_ASSET_NAME = "ipatool-ios.ipa"
-SHA256_ASSET_NAME = "ipatool-ios.ipa.sha256"
+IPA_ASSET_NAME = "IPATooL.ipa"
+SHA256_ASSET_NAME = "IPATooL.ipa.sha256"
 SOURCE_ASSET_NAME = "altstore-source.json"
 APP_BUNDLE_ID = "rs.ipatool.ios"
 MIN_OS_VERSION = "15.0"
@@ -574,13 +574,13 @@ def main() -> int:
         "--ipa-path",
         type=Path,
         default=None,
-        help="Path to the freshly built ipatool-ios.ipa for --current-tag",
+        help="Path to the freshly built IPATooL.ipa for --current-tag",
     )
     parser.add_argument(
         "--sha256-path",
         type=Path,
         default=None,
-        help="Optional path to ipatool-ios.ipa.sha256 for --current-tag",
+        help="Optional path to IPATooL.ipa.sha256 for --current-tag",
     )
     parser.add_argument(
         "--asset-ref",

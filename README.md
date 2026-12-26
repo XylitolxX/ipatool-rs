@@ -42,7 +42,7 @@
 - **Multi-account switching**: Save regional Apple IDs with aliases (`us`, `jp`) and switch instantly across TUI, CLI, and iOS — no more signing out and back in, and active downloads never break.
 - **All 5 Apple platforms + delisted apps**: Download and downgrade iOS, iPadOS, tvOS, visionOS (`.ipa`) and macOS (`.pkg`) — including **purchased & delisted apps** via Apple DAAP Library.
 - **Interactive TUI**: Run `ipatool` for Search, Purchased Library, concurrent Downloads, Account switching, and one-key version history (`v`).
-- **Native iOS app (no jailbreak, no JIT)**: Install `ipatool-ios.ipa` (~5 MB, EN/中文) to download, downgrade, and install straight on-device — **zero-CA one-tap OTA** on iOS 15+ (with automatic offline local-CA fallback) or TrollStore.
+- **Native iOS app (no jailbreak, no JIT)**: Install `IPATooL.ipa` (~5 MB, EN/中文) to download, downgrade, and install straight on-device — **zero-CA one-tap OTA** on iOS 15+ (with automatic offline local-CA fallback) or TrollStore.
 - **Zero-CA wireless QR OTA install**: Press `i` in the TUI (or run `ipatool install`) to beam any `.ipa` to your iPhone over Wi-Fi with zero CA setup (cleartext LAN HTTP by default; pass `--reflector off` or set `IPATOOL_OTA_REFLECTOR=off` for encrypted local-CA HTTPS, which is also used automatically offline or over Tailscale).
 - **Tiny & lightweight**: ~3 MB native Rust binary, zero GC, `O(1)` streaming downloads with HTTP `Range` resume, zero-recompression IPA patching, and ~42 MB C-ABI signing cache.
 
@@ -57,7 +57,7 @@
 | **Version history & resume** | ✅ CLI | ✅ CLI + TUI (`v` picker) + iOS + HTTP `Range` resume |
 | **5 platforms (`.ipa` & macOS `.pkg`)** | ✅ Supported | ✅ iPhone, iPad, tvOS, visionOS `.ipa` + decrypted macOS `.pkg` |
 | **Wireless LAN QR OTA** | ❌ Not available | ✅ Built-in `itms-services://` server + terminal QR (`i` / `ipatool install`) |
-| **Native iOS app (No-jailbreak, No-JIT)** | ❌ Desktop CLI only | ✅ Standalone SwiftUI `ipatool-ios.ipa` (Unicorn-TCI, loopback OTA & TrollStore) |
+| **Native iOS app (No-jailbreak, No-JIT)** | ❌ Desktop CLI only | ✅ Standalone SwiftUI `IPATooL.ipa` (Unicorn-TCI, loopback OTA & TrollStore) |
 | **Release size & memory** | ~25–27 MB · Go GC + ~78 MB IPSW/ObjC bridge | ✅ **~3 MB** · Zero-GC Rust + ~42 MB C-ABI + zero-recompression patching |
 | **Reusable core library** | Internal Go packages | ✅ Standalone async `ipatool-core` crate |
 
@@ -94,7 +94,7 @@ mise use -g "ubi:Kosthi/ipatool-rs[exe=ipatool]"
 
 ### iOS App
 
-Standalone SwiftUI client (`ipatool-ios.ipa`, ~5 MB, EN/zh-Hans) — **zero JIT, no jailbreak**, runs on-device once installed:
+Standalone SwiftUI client (`IPATooL.ipa`, ~5 MB, EN/zh-Hans) — **zero JIT, no jailbreak**, runs on-device once installed:
 
 <p align="center">
   <a href="media/ios-showcase.jpg"><img src="media/ios-showcase.jpg" alt="ipatool iOS app preview — zero-JIT App Store downloader and downgrader" width="840"></a>
@@ -103,12 +103,12 @@ Standalone SwiftUI client (`ipatool-ios.ipa`, ~5 MB, EN/zh-Hans) — **zero JIT,
 <p>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json&amp;r=sidestore"><img src="https://img.shields.io/badge/Add%20to-SideStore-8E5FF5?style=for-the-badge" alt="Add to SideStore"></a>
   <a href="https://altdirect.app/?url=https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json"><img src="https://img.shields.io/badge/Add%20to-AltStore%20%2F%20LiveContainer%20%2F%20Feather-1A73ED?style=for-the-badge" alt="Add to AltStore / LiveContainer / Feather"></a>
-  <a href="https://github.com/Kosthi/ipatool-rs/releases/latest/download/ipatool-ios.ipa"><img src="https://img.shields.io/badge/Download-ipatool--ios.ipa-2EA44F?style=for-the-badge" alt="Download ipatool-ios.ipa"></a>
+  <a href="https://github.com/XylitolxX/IPATooL/releases/latest/download/IPATooL.ipa"><img src="https://img.shields.io/badge/Download-IPATooL.ipa-2EA44F?style=for-the-badge" alt="Download IPATooL.ipa"></a>
 </p>
 
 - **SideStore / AltStore / LiveContainer / Feather / TrollApps** source URL: `https://github.com/Kosthi/ipatool-rs/releases/latest/download/altstore-source.json`
-- **LiveContainer** *(recommended — 0 App ID slots)*: Import `ipatool-ios.ipa` directly without enabling JIT.
-- **TrollStore** *(iOS 14.0–17.0)* & **PlayCover** *(Apple Silicon Mac)*: Install `ipatool-ios.ipa` directly (zero-CA one-tap install on TrollStore).
+- **LiveContainer** *(recommended — 0 App ID slots)*: Import `IPATooL.ipa` directly without enabling JIT.
+- **TrollStore** *(iOS 14.0–17.0)* & **PlayCover** *(Apple Silicon Mac)*: Install `IPATooL.ipa` directly (zero-CA one-tap install on TrollStore).
 - *First login caches ~35 MB of Apple signing assets locally. Build from source on macOS via `./scripts/build-ios-ipa.sh`.*
 
 ## Quickstart

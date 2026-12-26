@@ -2,8 +2,8 @@
 """Append iOS install instructions and Download table row to a GitHub Release body.
 
 cargo-dist generates the GitHub Release body solely from desktop Rust targets in
-dist-workspace.toml. After the iOS Build workflow attaches `ipatool-ios.ipa`,
-`ipatool-ios.ipa.sha256`, and (for stable releases) `altstore-source.json`, this
+dist-workspace.toml. After the iOS Build workflow attaches `IPATooL.ipa`,
+`IPATooL.ipa.sha256`, and (for stable releases) `altstore-source.json`, this
 script idempotently updates the Release body so iOS appears alongside the
 desktop installers and inside the Download table.
 """
@@ -24,9 +24,9 @@ def patch_release_body(
     body: str, *, repo: str, tag: str, is_prerelease: bool = False
 ) -> str:
     """Idempotently add the iOS install subsection and Download table row."""
-    ipa_url = f"https://github.com/{repo}/releases/download/{tag}/ipatool-ios.ipa"
+    ipa_url = f"https://github.com/{repo}/releases/download/{tag}/IPATooL.ipa"
     sha_url = (
-        f"https://github.com/{repo}/releases/download/{tag}/ipatool-ios.ipa.sha256"
+        f"https://github.com/{repo}/releases/download/{tag}/IPATooL.ipa.sha256"
     )
     source_url = (
         f"https://github.com/{repo}/releases/latest/download/altstore-source.json"
@@ -42,14 +42,14 @@ def patch_release_body(
         if is_prerelease:
             ios_install_block = (
                 "### Install on iOS (No-Jailbreak, No-JIT)\n\n"
-                f"Download [`ipatool-ios.ipa`]({ipa_url}) and install with "
+                f"Download [`IPATooL.ipa`]({ipa_url}) and install with "
                 "**LiveContainer**, **SideStore**, **AltStore**, **Sideloadly**, "
                 "**TrollStore**, or **PlayCover**.\n\n"
             )
         else:
             ios_install_block = (
                 "### Install on iOS (No-Jailbreak, No-JIT)\n\n"
-                f"Sideload [`ipatool-ios.ipa`]({ipa_url}) directly, or subscribe in "
+                f"Sideload [`IPATooL.ipa`]({ipa_url}) directly, or subscribe in "
                 "**SideStore / AltStore / LiveContainer / Feather / TrollApps**:\n\n"
                 f"- **One-click SideStore**: [Add to SideStore]({sidestore_url})\n"
                 f"- **Source URL**: `{source_url}`\n\n"
@@ -63,9 +63,9 @@ def patch_release_body(
         else:
             updated = f"{updated.rstrip()}\n\n{ios_install_block}"
 
-    # 2. Append the `ipatool-ios.ipa` row to the `## Download` Markdown table.
+    # 2. Append the `IPATooL.ipa` row to the `## Download` Markdown table.
     ios_row = (
-        f"| [ipatool-ios.ipa]({ipa_url}) "
+        f"| [IPATooL.ipa]({ipa_url}) "
         f"| iOS 15+ (arm64, No-Jailbreak / No-JIT) "
         f"| [checksum]({sha_url}) |"
     )
@@ -75,7 +75,7 @@ def patch_release_body(
     )
     if download_match:
         section = download_match.group(1)
-        if "[ipatool-ios.ipa]" not in section:
+        if "[IPATooL.ipa]" not in section:
             lines = section.splitlines()
             last_row_idx = None
             for idx, line in enumerate(lines):

@@ -123,7 +123,7 @@ class GenerateAltStoreSourceTests(unittest.TestCase):
                     {
                         "name": gen.IPA_ASSET_NAME,
                         "size": 5946547,
-                        "browser_download_url": "https://example.invalid/ipatool-ios.ipa",
+                        "browser_download_url": "https://example.invalid/IPATooL.ipa",
                     }
                 ],
             }
