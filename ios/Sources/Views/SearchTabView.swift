@@ -22,6 +22,7 @@ struct SearchTabView: View {
     @State private var chartCache: [String: [ChartApp]] = [:]
     @State private var displayedChartKey: String?
     @State private var homeAppeared = false
+    @State private var rippleStart: Date?
     @AppStorage("search.recentTerms") private var recentTermsRaw: String = ""
     @State private var headerAvatar: UIImage?
 
@@ -340,31 +341,45 @@ struct SearchTabView: View {
 
                 if !recentTerms.isEmpty {
                     recentSearchesSection
-                        .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.025, reduceMotion: reduceMotion))
+                        .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.08, reduceMotion: reduceMotion))
                 }
 
                 appStoreCard
-                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.05, reduceMotion: reduceMotion))
+                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.16, reduceMotion: reduceMotion))
 
                 // Always present, like the reference: while the chart
                 // loads it holds its full height with skeleton rows, so
                 // the card never pops in late and shoves the page, and
                 // the real rows crossfade into the same geometry.
                 chartCard
-                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.10, reduceMotion: reduceMotion))
+                    .modifier(HomeEntrance(appeared: homeAppeared, delay: 0.24, reduceMotion: reduceMotion))
             }
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 16)
         }
         .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+        .overlay {
+            // Concentric ripples expanding from the center of the
+            // screen, like a calm water surface disturbed at one
+            // point; purely decorative and removed once settled.
+            if let rippleStart, !reduceMotion {
+                CenterRipple(start: rippleStart)
+            }
+        }
         .onAppear {
             loadCharts()
             guard !homeAppeared else { return }
-            // One gentle overshoot as the system launch zoom settles;
-            // stays appeared afterwards so tab switches never replay it.
-            withAnimation(reduceMotion ? .easeOut(duration: 0.2)
-                                       : .spring(response: 0.5, dampingFraction: 0.72)) {
+            // No bounce: content surfaces and settles while the
+            // center ripples spread. Stays appeared afterwards so
+            // tab switches never replay it.
+            if !reduceMotion {
+                rippleStart = Date()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                    rippleStart = nil
+                }
+            }
+            withAnimation(.easeOut(duration: reduceMotion ? 0.2 : 0.9)) {
                 homeAppeared = true
             }
         }
@@ -590,23 +605,21 @@ struct SearchTabView: View {
                 } else {
                     ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in
                         chartRow(rank: index + 1, app: app)
-                            // Rows pop in one after another: scale up
-                            // from 0.88 on an underdamped spring so each
-                            // overshoots slightly and settles (the Q
-                            // bounce), instead of a flat fade-and-rise.
-                            // Removal is a quick fade with no delay, so
-                            // switching charts never ghosts old text
-                            // under the new rows.
+                            // Rows surface one after another like
+                            // ripples settling: a slow ease-out fade
+                            // from a barely smaller scale, no bounce
+                            // or overshoot. Removal is a quick fade
+                            // with no delay, so switching charts
+                            // never ghosts old text under new rows.
                             .transition(
                                 .asymmetric(
                                     insertion: reduceMotion
                                         ? .opacity.animation(.easeOut(duration: 0.2))
                                         : .opacity
-                                            .combined(with: .scale(scale: 0.88))
-                                            .combined(with: .offset(y: 8))
+                                            .combined(with: .scale(scale: 0.985))
                                             .animation(
-                                                .spring(response: 0.42, dampingFraction: 0.58)
-                                                    .delay(Double(index) * 0.055)
+                                                .easeOut(duration: 0.7)
+                                                    .delay(Double(index) * 0.09)
                                             ),
                                     removal: .opacity.animation(.easeOut(duration: 0.12))
                                 )
@@ -783,9 +796,7 @@ struct SearchTabView: View {
         let country = store.selectedCountry
         let genre = chartGenreId
         let cacheKey = "\(kind.rawValue)-\(country)-\(genre ?? 0)"
-        let entrance: Animation = reduceMotion
-            ? .easeOut(duration: 0.2)
-            : .spring(response: 0.42, dampingFraction: 0.58)
+        let entrance: Animation = .easeOut(duration: reduceMotion ? 0.2 : 0.7)
         // Seen this chart before: swap straight to it with a crossfade,
         // then refresh quietly underneath.
         if let cached = chartCache[cacheKey], !cached.isEmpty, cached != chartApps {
@@ -1079,10 +1090,11 @@ private struct StorefrontPickerSheet: View {
 
 // MARK: - Entrance motion
 
-/// First-appear entrance for the home cards: a small scale/offset on an
-/// underdamped spring, staggered per card, so the page settles with a
-/// slight overshoot as the system launch zoom finishes. Applied once;
-/// `appeared` stays true, so returning to the tab does not replay it.
+/// First-appear entrance for the home cards: each card surfaces from
+/// a soft blur at a barely smaller scale on a long ease-out, staggered
+/// outward, like the water surface calming after ripples pass. No
+/// spring, no overshoot. Applied once; `appeared` stays true, so
+/// returning to the tab does not replay it.
 private struct HomeEntrance: ViewModifier {
     let appeared: Bool
     let delay: Double
@@ -1091,14 +1103,56 @@ private struct HomeEntrance: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(appeared ? 1 : 0)
-            .scaleEffect(reduceMotion || appeared ? 1 : 0.96)
-            .offset(y: reduceMotion || appeared ? 0 : 14)
+            .blur(radius: reduceMotion || appeared ? 0 : 7)
+            .scaleEffect(reduceMotion || appeared ? 1 : 0.985)
             .animation(
                 reduceMotion
                     ? .easeOut(duration: 0.2)
-                    : .spring(response: 0.5, dampingFraction: 0.72).delay(delay),
+                    : .easeOut(duration: 1.0).delay(delay),
                 value: appeared
             )
+    }
+}
+
+/// Concentric rings expanding from the center of the screen and
+/// fading as they spread, like ripples on calm water. Driven by
+/// TimelineView from a fixed start date so every ring stays in sync;
+/// the caller removes the view once the last ring has faded.
+private struct CenterRipple: View {
+    let start: Date
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.animation) { timeline in
+                let elapsed = timeline.date.timeIntervalSince(start)
+                let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                let maxRadius = max(geo.size.width, geo.size.height) * 0.75
+                ZStack {
+                    ForEach(0 ..< 4, id: \.self) { ring in
+                        let progress = (elapsed - Double(ring) * 0.28) / 1.7
+                        if progress > 0, progress < 1 {
+                            // Ease-out expansion: fast at first, then
+                            // slowing as the ripple spreads and fades.
+                            let eased = 1 - pow(1 - progress, 3)
+                            Circle()
+                                .strokeBorder(
+                                    Color(red: 0.35, green: 0.62, blue: 0.95)
+                                        .opacity((colorScheme == .dark ? 0.30 : 0.38) * (1 - progress)),
+                                    lineWidth: 1.6 * (1 - progress) + 0.4
+                                )
+                                .frame(
+                                    width: maxRadius * 2 * eased,
+                                    height: maxRadius * 2 * eased
+                                )
+                                .position(center)
+                        }
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
