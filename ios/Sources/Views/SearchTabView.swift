@@ -536,48 +536,17 @@ struct SearchTabView: View {
                 }
             }
 
-            HStack(spacing: 0) {
+            // Native segmented picker, same control the reference uses:
+            // the system renders the Liquid Glass thumb and its drag
+            // morph on new systems; a hand-drawn capsule cannot.
+            Picker(L10n.tr("search.chart.title"), selection: $chartKind) {
                 ForEach(ChartKind.allCases) { kind in
-                    let isSelected = chartKind == kind
-                    Button {
-                        chartKind = kind
-                        loadCharts()
-                    } label: {
-                        Text(L10n.tr(kind.titleKey))
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .foregroundColor(
-                                isSelected
-                                    ? (colorScheme == .dark ? Color.white : Color.primary)
-                                    : Color.secondary
-                            )
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(
-                                isSelected
-                                    ? (colorScheme == .dark
-                                        ? Color(red: 99 / 255, green: 99 / 255, blue: 102 / 255) // #636366
-                                        : Color.white)
-                                    : Color.clear,
-                                in: Capsule()
-                            )
-                            .shadow(
-                                color: isSelected && colorScheme == .light
-                                    ? Color.black.opacity(0.10) : Color.clear,
-                                radius: 3, y: 1
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                    Text(L10n.tr(kind.titleKey)).tag(kind)
                 }
             }
-            .padding(3)
-            .background(
-                colorScheme == .dark
-                    ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255) // #1C1C1E
-                    : Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255), // #F2F2F7
-                in: Capsule()
-            )
-            .animation(.easeInOut(duration: 0.2), value: chartKind)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: chartKind) { _ in loadCharts() }
 
             VStack(spacing: 0) {
                 ForEach(Array(chartApps.prefix(3).enumerated()), id: \.element.id) { index, app in

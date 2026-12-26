@@ -565,6 +565,28 @@ struct TestFlightView: View {
 
 // MARK: - Full chart list + category discovery
 
+/// Reference page style (its toolPage): 20pt between the per-item card
+/// sections instead of the system default, grouped background showing
+/// through, 20pt bottom content margin; each behind its availability
+/// floor so iOS 15 keeps the plain inset-grouped list.
+private struct ChartPageSpacingModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content
+                .listSectionSpacing(20)
+                .scrollContentBackground(.hidden)
+                .background(Color(UIColor.systemGroupedBackground))
+                .contentMargins(.bottom, 20, for: .scrollContent)
+        } else if #available(iOS 16.0, *) {
+            content
+                .scrollContentBackground(.hidden)
+                .background(Color(UIColor.systemGroupedBackground))
+        } else {
+            content
+        }
+    }
+}
+
 struct ChartListView: View {
     @EnvironmentObject private var store: AppStoreModel
     @State private var kind: ChartKind
@@ -662,6 +684,7 @@ struct ChartListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .modifier(ChartPageSpacingModifier())
         .navigationTitle(L10n.tr(kind.titleKey))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
